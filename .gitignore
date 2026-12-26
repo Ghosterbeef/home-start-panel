@@ -1,0 +1,20 @@
+# Local runtime / user data
+config.json
+layout.txt
+error.log
+_apply_update.ps1
+
+# Build outputs
+dist/
+*.exe
+*.exe.bak
+*.exe.new
+*.pdb
+SHA256SUMS.txt
+
+# IDE / OS
+.idea/
+.vs/
+.vscode/
+Thumbs.db
+Desktop.ini
