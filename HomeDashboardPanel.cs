@@ -449,6 +449,32 @@ namespace HomeDashboardPanel
         public int PollSeconds = 10;
         public string Theme = "system";
         public bool CenterStart = true;
+        public int UpdateCheckMinutes = 180;
+
+        public static readonly int[] AllowedUpdateCheckMinutes = new[] { 0, 30, 60, 180, 360, 720, 1440 };
+
+        public static int NormalizeUpdateCheckMinutes(int mins)
+        {
+            if (mins < 0) return 180;
+            for (int i = 0; i < AllowedUpdateCheckMinutes.Length; i++)
+                if (AllowedUpdateCheckMinutes[i] == mins) return mins;
+            return 180;
+        }
+
+        public static string GetUpdateIntervalLabel(int mins)
+        {
+            switch (NormalizeUpdateCheckMinutes(mins))
+            {
+                case 0: return "Вручную";
+                case 30: return "Каждые 30 мин";
+                case 60: return "Каждый час";
+                case 180: return "Каждые 3 часа";
+                case 360: return "Каждые 6 часов";
+                case 720: return "Каждые 12 часов";
+                case 1440: return "Раз в день";
+                default: return "Каждые 3 часа";
+            }
+        }
 
         // Cached display labels synced automatically from router API ("meta")
         public string HomeName = "Умный дом";
@@ -1462,6 +1488,7 @@ namespace HomeDashboardPanel
         private ThemePalette _theme;
         private string _selectedThemeId;
         private bool _centerStart;
+        private int _updateCheckMinutes;
         private bool _saved = false;
         private UpdateCheckResult _updateInfo;
         private bool _updateBusy = false;
@@ -1475,6 +1502,7 @@ namespace HomeDashboardPanel
         private TextBlock _statusIcon;
         private TextBlock _lblTestStatus;
         private Popup _themePopup;
+        private Popup _updateIntervalPopup;
 
         private bool _tokenVisible = false;
         private bool _syncingToken = false;
@@ -1498,6 +1526,7 @@ namespace HomeDashboardPanel
             _originalThemeId = ThemeManager.NormalizeId(_baseConfig.Theme);
             _selectedThemeId = _originalThemeId;
             _centerStart = _baseConfig.CenterStart;
+            _updateCheckMinutes = PanelConfig.NormalizeUpdateCheckMinutes(_baseConfig.UpdateCheckMinutes);
             _theme = ThemeManager.Resolve(_selectedThemeId, false);
 
             Title = "Настройки — " + _baseConfig.HomeName;
@@ -1555,6 +1584,11 @@ namespace HomeDashboardPanel
                         _themePopup.IsOpen = false;
                         e.Handled = true;
                     }
+                    else if (_updateIntervalPopup != null && _updateIntervalPopup.IsOpen)
+                    {
+                        _updateIntervalPopup.IsOpen = false;
+                        e.Handled = true;
+                    }
                     else
                     {
                         Close();
@@ -1562,7 +1596,8 @@ namespace HomeDashboardPanel
                 }
                 else if (e.Key == Key.Enter)
                 {
-                    if (_themePopup == null || !_themePopup.IsOpen)
+                    if ((_themePopup == null || !_themePopup.IsOpen) &&
+                        (_updateIntervalPopup == null || !_updateIntervalPopup.IsOpen))
                         SaveAndClose();
                 }
             };
@@ -1578,6 +1613,16 @@ namespace HomeDashboardPanel
             RefreshThemeVisuals();
             if (_onThemePreview != null)
                 _onThemePreview(_selectedThemeId);
+        }
+
+        private void SelectUpdateInterval(int mins)
+        {
+            int norm = PanelConfig.NormalizeUpdateCheckMinutes(mins);
+            if (_updateIntervalPopup != null) _updateIntervalPopup.IsOpen = false;
+            if (norm == _updateCheckMinutes) return;
+
+            _updateCheckMinutes = norm;
+            RefreshThemeVisuals();
         }
 
         private void RefreshThemeVisuals()
@@ -1600,6 +1645,8 @@ namespace HomeDashboardPanel
         {
             if (_themePopup != null) _themePopup.IsOpen = false;
             _themePopup = null;
+            if (_updateIntervalPopup != null) _updateIntervalPopup.IsOpen = false;
+            _updateIntervalPopup = null;
 
             var t = _theme;
             var fgMain = B(t.FgMain);
@@ -1935,7 +1982,44 @@ namespace HomeDashboardPanel
             btnUpdate.ToolTip = "https://github.com/" + AppUpdater.GitHubRepo + "/releases";
 
             var updHeader = MakeCardHeader("\uE895", "Обновление приложения", updSub, fgMain, fgMuted, fgAccent, btnUpdate);
-            body.Children.Add(MakeSettingsCard(updHeader, t.CardBg, t.CardBorder, new Thickness(0)));
+            var updContent = new StackPanel();
+            updContent.Children.Add(updHeader);
+            updContent.Children.Add(new Border
+            {
+                Height = 1,
+                Background = B(t.CardBorder),
+                Margin = new Thickness(0, 10, 0, 10)
+            });
+
+            var autoRow = new Grid();
+            autoRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            autoRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var autoLblStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            autoLblStack.Children.Add(new TextBlock
+            {
+                Text = "Автопроверка обновлений",
+                FontSize = 12.5,
+                FontWeight = FontWeights.Normal,
+                Foreground = fgMain
+            });
+            autoLblStack.Children.Add(new TextBlock
+            {
+                Text = "Проверка новых релизов в фоне",
+                FontSize = 11,
+                Foreground = fgMuted,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 1, 0, 0)
+            });
+
+            var updIntervalDropdown = BuildUpdateIntervalDropdown();
+            Grid.SetColumn(autoLblStack, 0);
+            Grid.SetColumn(updIntervalDropdown, 1);
+            autoRow.Children.Add(autoLblStack);
+            autoRow.Children.Add(updIntervalDropdown);
+            updContent.Children.Add(autoRow);
+
+            body.Children.Add(MakeSettingsCard(updContent, t.CardBg, t.CardBorder, new Thickness(0)));
 
             // Fluent InfoBar (status feedback, hidden by default)
             _statusBar = new Border
@@ -2173,15 +2257,157 @@ namespace HomeDashboardPanel
                 Child = popupShell
             };
 
+            trigger.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
             trigger.MouseLeftButtonUp += (s, e) =>
             {
                 e.Handled = true;
+                if (_updateIntervalPopup != null) _updateIntervalPopup.IsOpen = false;
                 _themePopup.IsOpen = !_themePopup.IsOpen;
             };
 
             var host = new Grid();
             host.Children.Add(trigger);
             host.Children.Add(_themePopup);
+            return host;
+        }
+
+        private UIElement BuildUpdateIntervalDropdown()
+        {
+            var t = _theme;
+            var normalBg = B(t.CtrlBg);
+            var hoverBg = B(t.CtrlHover);
+
+            var trigger = new Border
+            {
+                Height = 32,
+                MinWidth = 148,
+                Background = normalBg,
+                BorderBrush = B(t.CtrlBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(10, 0, 9, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand
+            };
+            trigger.MouseEnter += (s, e) => trigger.Background = hoverBg;
+            trigger.MouseLeave += (s, e) => trigger.Background = normalBg;
+
+            var trigGrid = new Grid();
+            trigGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            trigGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var lblCur = new TextBlock
+            {
+                Text = PanelConfig.GetUpdateIntervalLabel(_updateCheckMinutes),
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = B(t.FgMain),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var chevron = new TextBlock
+            {
+                Text = "\uE70D",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 10,
+                Foreground = B(t.FgMuted),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 1, 0, 0)
+            };
+
+            Grid.SetColumn(lblCur, 0);
+            Grid.SetColumn(chevron, 1);
+            trigGrid.Children.Add(lblCur);
+            trigGrid.Children.Add(chevron);
+            trigger.Child = trigGrid;
+
+            var menuList = new StackPanel();
+            foreach (int mins in PanelConfig.AllowedUpdateCheckMinutes)
+            {
+                int itemMins = mins;
+                bool isSel = (itemMins == _updateCheckMinutes);
+                var itemNormal = isSel ? B(t.AccentSoftBgHex) : B("#00FFFFFF");
+                var itemHover = B(t.FooterHover);
+
+                var itemBorder = new Border
+                {
+                    Background = itemNormal,
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Margin = new Thickness(0, 1, 0, 1),
+                    Cursor = Cursors.Hand
+                };
+                itemBorder.MouseEnter += (s, e) => { if (!isSel) itemBorder.Background = itemHover; };
+                itemBorder.MouseLeave += (s, e) => { itemBorder.Background = itemNormal; };
+                itemBorder.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
+                itemBorder.MouseLeftButtonUp += (s, e) => { e.Handled = true; SelectUpdateInterval(itemMins); };
+
+                var ig = new Grid();
+                ig.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                ig.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var lbl = new TextBlock
+                {
+                    Text = PanelConfig.GetUpdateIntervalLabel(itemMins),
+                    FontSize = 12.5,
+                    FontWeight = isSel ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = B(t.FgMain),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(lbl, 0);
+                ig.Children.Add(lbl);
+
+                if (isSel)
+                {
+                    var chk = new TextBlock
+                    {
+                        Text = "\uE73E",
+                        FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                        FontSize = 12,
+                        Foreground = B(t.AccentHex),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(12, 0, 0, 0)
+                    };
+                    Grid.SetColumn(chk, 1);
+                    ig.Children.Add(chk);
+                }
+
+                itemBorder.Child = ig;
+                menuList.Children.Add(itemBorder);
+            }
+
+            var popupShell = new Border
+            {
+                Background = B(t.DropdownBg),
+                BorderBrush = B(t.DropdownBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(5),
+                MinWidth = 176,
+                Child = menuList
+            };
+
+            _updateIntervalPopup = new Popup
+            {
+                PlacementTarget = trigger,
+                Placement = PlacementMode.Top,
+                VerticalOffset = -4,
+                AllowsTransparency = true,
+                StaysOpen = false,
+                PopupAnimation = PopupAnimation.Fade,
+                Child = popupShell
+            };
+
+            trigger.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
+            trigger.MouseLeftButtonUp += (s, e) =>
+            {
+                e.Handled = true;
+                if (_themePopup != null) _themePopup.IsOpen = false;
+                _updateIntervalPopup.IsOpen = !_updateIntervalPopup.IsOpen;
+            };
+
+            var host = new Grid();
+            host.Children.Add(trigger);
+            host.Children.Add(_updateIntervalPopup);
             return host;
         }
 
@@ -2451,6 +2677,7 @@ namespace HomeDashboardPanel
                 PollSeconds = poll,
                 Theme = _selectedThemeId,
                 CenterStart = _centerStart,
+                UpdateCheckMinutes = _updateCheckMinutes,
                 HomeName = _baseConfig.HomeName,
                 StationName = _baseConfig.StationName,
                 Isp1Name = _baseConfig.Isp1Name,
@@ -2803,12 +3030,34 @@ namespace HomeDashboardPanel
 
             TriggerRefresh(false);
 
-            // Silent GitHub release check: 5s after startup, then periodically every 3 hours
-            _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            // Silent GitHub release check: 5s after startup, then periodically according to UpdateCheckMinutes
+            ConfigureUpdateTimer(true);
+        }
+
+        private void ConfigureUpdateTimer(bool includeStartupCheck)
+        {
+            if (_updateTimer != null)
+            {
+                _updateTimer.Stop();
+                _updateTimer = null;
+            }
+
+            int mins = PanelConfig.NormalizeUpdateCheckMinutes(_config != null ? _config.UpdateCheckMinutes : 180);
+            if (mins <= 0) return;
+
+            TimeSpan period = TimeSpan.FromMinutes(mins);
+            _updateTimer = new DispatcherTimer
+            {
+                Interval = includeStartupCheck ? TimeSpan.FromSeconds(5) : period
+            };
+            bool isStartupTick = includeStartupCheck;
             _updateTimer.Tick += (s, e) =>
             {
-                if (_updateTimer.Interval < TimeSpan.FromHours(1))
-                    _updateTimer.Interval = TimeSpan.FromHours(3);
+                if (isStartupTick)
+                {
+                    isStartupTick = false;
+                    _updateTimer.Interval = period;
+                }
                 TriggerUpdateCheck();
             };
             _updateTimer.Start();
@@ -3602,6 +3851,7 @@ namespace HomeDashboardPanel
                     if (ps >= 3 && ps <= 300) cfg.PollSeconds = ps;
                     cfg.Theme = ThemeManager.NormalizeId(JStr(dict, "theme", "system"));
                     cfg.CenterStart = JBool(dict, "center_start", true);
+                    cfg.UpdateCheckMinutes = PanelConfig.NormalizeUpdateCheckMinutes(JInt(dict, "update_check_minutes", 180));
                     string hn = JStr(dict, "home_name", "").Trim();
                     string sn = JStr(dict, "station_name", "").Trim();
                     string i1 = JStr(dict, "isp1_name", "").Trim();
@@ -3631,6 +3881,7 @@ namespace HomeDashboardPanel
                     { "poll_seconds", Math.Max(3, Math.Min(300, cfg.PollSeconds)) },
                     { "theme", ThemeManager.NormalizeId(cfg.Theme) },
                     { "center_start", cfg.CenterStart },
+                    { "update_check_minutes", PanelConfig.NormalizeUpdateCheckMinutes(cfg.UpdateCheckMinutes) },
                     { "home_name", cfg.HomeName ?? "Умный дом" },
                     { "station_name", cfg.StationName ?? "АКБ" },
                     { "isp1_name", cfg.Isp1Name ?? "WAN 1" },
@@ -3672,6 +3923,7 @@ namespace HomeDashboardPanel
                         bool needRefresh =
                             !string.Equals(_config.GetBaseUrl(), newCfg.GetBaseUrl(), StringComparison.OrdinalIgnoreCase) ||
                             !string.Equals(_config.Token ?? "", newCfg.Token ?? "", StringComparison.Ordinal);
+                        int prevUpdateMins = PanelConfig.NormalizeUpdateCheckMinutes(_config.UpdateCheckMinutes);
 
                         _config = newCfg;
                         SaveConfig(_config);
@@ -3681,6 +3933,14 @@ namespace HomeDashboardPanel
 
                         int pollSec = Math.Max(3, Math.Min(300, _config.PollSeconds));
                         if (_dataTimer != null) _dataTimer.Interval = TimeSpan.FromSeconds(pollSec);
+
+                        int newUpdateMins = PanelConfig.NormalizeUpdateCheckMinutes(_config.UpdateCheckMinutes);
+                        if (newUpdateMins != prevUpdateMins)
+                        {
+                            ConfigureUpdateTimer(false);
+                            if (prevUpdateMins == 0 && newUpdateMins > 0)
+                                TriggerUpdateCheck();
+                        }
 
                         if (needRefresh)
                         {
