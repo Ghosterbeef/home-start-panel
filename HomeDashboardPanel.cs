@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Cache;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -95,18 +96,142 @@ namespace HomeDashboardPanel
             catch { return false; }
         }
 
+        private static HttpWebRequest CreateNoCacheRequest(string url, string method, int timeoutMs)
+        {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = method;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.UserAgent = "HomeStartPanel/" + CurrentVersion;
+            req.CachePolicy = new HttpRequestCachePolicy(HttpRequestCacheLevel.NoCacheNoStore);
+            req.Headers[HttpRequestHeader.CacheControl] = "no-cache";
+            req.Headers[HttpRequestHeader.Pragma] = "no-cache";
+            return req;
+        }
+
+        private static bool CheckAssetExists(string url)
+        {
+            try
+            {
+                if (!IsAllowedGitHubUrl(url)) return false;
+                var req = CreateNoCacheRequest(url, "HEAD", 8000);
+                req.AllowAutoRedirect = false;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    int code = (int)resp.StatusCode;
+                    return code == 200 || (code >= 300 && code < 400);
+                }
+            }
+            catch (WebException wex)
+            {
+                var hresp = wex.Response as HttpWebResponse;
+                if (hresp != null)
+                {
+                    int code = (int)hresp.StatusCode;
+                    return code == 200 || (code >= 300 && code < 400);
+                }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        private static UpdateCheckResult CheckLatestViaRedirect()
+        {
+            try
+            {
+                string url = "https://github.com/" + GitHubRepo + "/releases/latest";
+                var req = CreateNoCacheRequest(url, "HEAD", 8000);
+                req.AllowAutoRedirect = false;
+
+                string loc = null;
+                int code = 0;
+                try
+                {
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        code = (int)resp.StatusCode;
+                        loc = resp.Headers["Location"];
+                    }
+                }
+                catch (WebException wex)
+                {
+                    var hresp = wex.Response as HttpWebResponse;
+                    if (hresp != null)
+                    {
+                        code = (int)hresp.StatusCode;
+                        loc = hresp.Headers["Location"];
+                    }
+                    else
+                    {
+                        return null;
+                    }
+                }
+
+                if (code >= 300 && code < 400 && !string.IsNullOrEmpty(loc))
+                {
+                    int idx = loc.IndexOf("/releases/tag/", StringComparison.OrdinalIgnoreCase);
+                    if (idx >= 0)
+                    {
+                        string tag = loc.Substring(idx + "/releases/tag/".Length);
+                        int cut = tag.IndexOfAny(new[] { '?', '#', '/' });
+                        if (cut >= 0) tag = tag.Substring(0, cut);
+                        tag = Uri.UnescapeDataString(tag).Trim();
+
+                        string latestVer = NormalizeVersionStr(tag);
+                        if (!string.IsNullOrEmpty(tag) && !string.IsNullOrEmpty(latestVer))
+                        {
+                            string escTag = Uri.EscapeDataString(tag);
+                            var res = new UpdateCheckResult
+                            {
+                                CurrentVersion = CurrentVersion,
+                                TagName = tag,
+                                LatestVersion = latestVer,
+                                ReleasePageUrl = "https://github.com/" + GitHubRepo + "/releases/tag/" + escTag,
+                                DownloadUrl = "https://github.com/" + GitHubRepo + "/releases/download/" + escTag + "/" + AssetFileName,
+                                Sha256Url = "https://github.com/" + GitHubRepo + "/releases/download/" + escTag + "/" + ChecksumFileName,
+                                Success = true
+                            };
+                            bool isNewer = IsNewerVersion(latestVer, CurrentVersion);
+                            if (isNewer && !CheckAssetExists(res.DownloadUrl))
+                            {
+                                res.HasUpdate = false;
+                                res.Error = "Релиз " + tag + " ещё собирается на GitHub";
+                            }
+                            else
+                            {
+                                res.HasUpdate = isNewer;
+                            }
+                            return res;
+                        }
+                    }
+                    else if (loc.TrimEnd('/').EndsWith("/releases", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new UpdateCheckResult
+                        {
+                            CurrentVersion = CurrentVersion,
+                            LatestVersion = CurrentVersion,
+                            Success = true,
+                            HasUpdate = false,
+                            Error = "Релизы ещё не опубликованы"
+                        };
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
         public static UpdateCheckResult CheckLatest()
         {
+            EnsureTls12();
+            var fast = CheckLatestViaRedirect();
+            if (fast != null) return fast;
+
             var res = new UpdateCheckResult { CurrentVersion = CurrentVersion };
             try
             {
-                EnsureTls12();
                 string url = "https://api.github.com/repos/" + GitHubRepo + "/releases/latest";
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.Timeout = 8000;
-                req.ReadWriteTimeout = 8000;
-                req.UserAgent = "HomeStartPanel/" + CurrentVersion;
+                var req = CreateNoCacheRequest(url, "GET", 8000);
                 req.Accept = "application/vnd.github+json";
 
                 string json;
@@ -149,7 +274,7 @@ namespace HomeDashboardPanel
                 }
 
                 res.Success = true;
-                res.HasUpdate = !string.IsNullOrEmpty(latestVer) && IsNewerVersion(latestVer, CurrentVersion);
+                res.HasUpdate = !string.IsNullOrEmpty(latestVer) && !string.IsNullOrEmpty(res.DownloadUrl) && IsNewerVersion(latestVer, CurrentVersion);
                 return res;
             }
             catch (WebException wex)
@@ -189,10 +314,7 @@ namespace HomeDashboardPanel
         {
             if (string.IsNullOrEmpty(shaUrl) || !IsAllowedGitHubUrl(shaUrl)) return null;
             EnsureTls12();
-            var req = (HttpWebRequest)WebRequest.Create(shaUrl);
-            req.Method = "GET";
-            req.Timeout = 8000;
-            req.UserAgent = "HomeStartPanel/" + CurrentVersion;
+            var req = CreateNoCacheRequest(shaUrl, "GET", 8000);
             using (var resp = (HttpWebResponse)req.GetResponse())
             using (var stream = resp.GetResponseStream())
             using (var reader = new StreamReader(stream, Encoding.UTF8))
@@ -227,11 +349,7 @@ namespace HomeDashboardPanel
 
             try { if (File.Exists(newPath)) File.Delete(newPath); } catch { }
 
-            var req = (HttpWebRequest)WebRequest.Create(info.DownloadUrl);
-            req.Method = "GET";
-            req.Timeout = 30000;
-            req.ReadWriteTimeout = 30000;
-            req.UserAgent = "HomeStartPanel/" + CurrentVersion;
+            var req = CreateNoCacheRequest(info.DownloadUrl, "GET", 30000);
             using (var resp = (HttpWebResponse)req.GetResponse())
             using (var stream = resp.GetResponseStream())
             using (var fs = new FileStream(newPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -1336,6 +1454,7 @@ namespace HomeDashboardPanel
         private readonly Action<PanelConfig> _onSaved;
         private readonly Action<string> _onOpenDash;
         private readonly Action<string> _onThemePreview;
+        private readonly Action<UpdateCheckResult> _onUpdateChecked;
         private readonly Action _onBeforeUpdateRestart;
         private readonly string _originalThemeId;
         private readonly PanelConfig _baseConfig;
@@ -1367,11 +1486,12 @@ namespace HomeDashboardPanel
             return (SolidColorBrush)new BrushConverter().ConvertFromString(hex);
         }
 
-        public SettingsWindow(PanelConfig current, UpdateCheckResult initialUpdate, Action<PanelConfig> onSaved, Action<string> onOpenDash, Action<string> onThemePreview, Action onBeforeUpdateRestart)
+        public SettingsWindow(PanelConfig current, UpdateCheckResult initialUpdate, Action<PanelConfig> onSaved, Action<string> onOpenDash, Action<string> onThemePreview, Action<UpdateCheckResult> onUpdateChecked, Action onBeforeUpdateRestart)
         {
             _onSaved = onSaved;
             _onOpenDash = onOpenDash;
             _onThemePreview = onThemePreview;
+            _onUpdateChecked = onUpdateChecked;
             _onBeforeUpdateRestart = onBeforeUpdateRestart;
             _updateInfo = initialUpdate;
             _baseConfig = current ?? new PanelConfig();
@@ -2382,6 +2502,13 @@ namespace HomeDashboardPanel
             _statusBar.Visibility = Visibility.Visible;
         }
 
+        public void ApplyExternalUpdateResult(UpdateCheckResult res)
+        {
+            if (_updateBusy || res == null || !res.Success) return;
+            _updateInfo = res;
+            RefreshThemeVisuals();
+        }
+
         private void CheckForUpdates()
         {
             if (_updateBusy) return;
@@ -2398,6 +2525,7 @@ namespace HomeDashboardPanel
                     if (res.Success)
                     {
                         _updateInfo = res;
+                        if (_onUpdateChecked != null) _onUpdateChecked(res);
                         if (res.HasUpdate)
                             SetStatus(string.Format("Доступна новая версия v{0}! Нажмите «Обновить» для установки и перезапуска.", res.LatestVersion), "ok");
                         else if (!string.IsNullOrEmpty(res.Error))
@@ -2509,6 +2637,7 @@ namespace HomeDashboardPanel
             };
             b.MouseEnter += (s, e) => b.Background = hover;
             b.MouseLeave += (s, e) => b.Background = normal;
+            b.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
             b.MouseLeftButtonUp += (s, e) => { e.Handled = true; onClick(); };
 
             var sp = new StackPanel
@@ -2626,6 +2755,8 @@ namespace HomeDashboardPanel
         private Ellipse _settingsUpdateDot;
         private UpdateCheckResult _latestUpdate;
         private SettingsWindow _settingsWin;
+        private DispatcherTimer _updateTimer;
+        private int _updateCheckInFlight = 0;
 
         public PanelWindow()
         {
@@ -2672,25 +2803,40 @@ namespace HomeDashboardPanel
 
             TriggerRefresh(false);
 
-            // Silent one-shot GitHub release check 5s after startup
-            var updTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-            updTimer.Tick += (s, e) =>
+            // Silent GitHub release check: 5s after startup, then periodically every 3 hours
+            _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            _updateTimer.Tick += (s, e) =>
             {
-                updTimer.Stop();
-                ThreadPool.QueueUserWorkItem(_ =>
+                if (_updateTimer.Interval < TimeSpan.FromHours(1))
+                    _updateTimer.Interval = TimeSpan.FromHours(3);
+                TriggerUpdateCheck();
+            };
+            _updateTimer.Start();
+        }
+
+        private void TriggerUpdateCheck()
+        {
+            if (Interlocked.CompareExchange(ref _updateCheckInFlight, 1, 0) != 0) return;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
                 {
                     var res = AppUpdater.CheckLatest();
-                    if (res != null && res.Success && res.HasUpdate)
+                    if (res != null && res.Success)
                     {
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
                             _latestUpdate = res;
                             UpdateSettingsBadgeVisual();
+                            if (_settingsWin != null) _settingsWin.ApplyExternalUpdateResult(res);
                         }));
                     }
-                });
-            };
-            updTimer.Start();
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _updateCheckInFlight, 0);
+                }
+            });
         }
 
         private void UpdateSettingsBadgeVisual()
@@ -3553,6 +3699,14 @@ namespace HomeDashboardPanel
                     },
                     customBase => OpenDashboard(customBase, false),
                     previewThemeId => ApplyTheme(previewThemeId),
+                    updRes =>
+                    {
+                        if (updRes != null && updRes.Success)
+                        {
+                            _latestUpdate = updRes;
+                            UpdateSettingsBadgeVisual();
+                        }
+                    },
                     () =>
                     {
                         CleanupTray();
