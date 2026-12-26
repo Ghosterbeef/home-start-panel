@@ -450,6 +450,11 @@ namespace HomeDashboardPanel
         public string Theme = "system";
         public bool CenterStart = true;
         public int UpdateCheckMinutes = 180;
+        public bool NotifyEnabled = true;
+        public bool NotifyGrid = true;
+        public bool NotifyBattery = true;
+        public bool NotifyInternet = true;
+        public bool NotifyUpdates = true;
 
         public static readonly int[] AllowedUpdateCheckMinutes = new[] { 0, 30, 60, 180, 360, 720, 1440 };
 
@@ -1489,6 +1494,11 @@ namespace HomeDashboardPanel
         private string _selectedThemeId;
         private bool _centerStart;
         private int _updateCheckMinutes;
+        private bool _notifyEnabled;
+        private bool _notifyGrid;
+        private bool _notifyBattery;
+        private bool _notifyInternet;
+        private bool _notifyUpdates;
         private bool _saved = false;
         private UpdateCheckResult _updateInfo;
         private bool _updateBusy = false;
@@ -1501,6 +1511,7 @@ namespace HomeDashboardPanel
         private Border _statusBar;
         private TextBlock _statusIcon;
         private TextBlock _lblTestStatus;
+        private ScrollViewer _bodyScroll;
         private Popup _themePopup;
         private Popup _updateIntervalPopup;
 
@@ -1527,11 +1538,17 @@ namespace HomeDashboardPanel
             _selectedThemeId = _originalThemeId;
             _centerStart = _baseConfig.CenterStart;
             _updateCheckMinutes = PanelConfig.NormalizeUpdateCheckMinutes(_baseConfig.UpdateCheckMinutes);
+            _notifyEnabled = _baseConfig.NotifyEnabled;
+            _notifyGrid = _baseConfig.NotifyGrid;
+            _notifyBattery = _baseConfig.NotifyBattery;
+            _notifyInternet = _baseConfig.NotifyInternet;
+            _notifyUpdates = _baseConfig.NotifyUpdates;
             _theme = ThemeManager.Resolve(_selectedThemeId, false);
 
             Title = "Настройки — " + _baseConfig.HomeName;
             Width = 476;
             SizeToContent = SizeToContent.Height;
+            MaxHeight = Math.Max(520, SystemParameters.WorkArea.Height - 60);
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -1632,9 +1649,13 @@ namespace HomeDashboardPanel
             int pollVal = 10;
             if (_tbPoll != null) int.TryParse((_tbPoll.Text ?? "").Trim(), out pollVal);
             if (pollVal < 3) pollVal = 10;
+            double scrollOff = _bodyScroll != null ? _bodyScroll.VerticalOffset : 0;
 
             _theme = ThemeManager.Resolve(_selectedThemeId, false);
             BuildContent(urlVal, tokVal, pollVal);
+
+            if (_bodyScroll != null && scrollOff > 0)
+                _bodyScroll.ScrollToVerticalOffset(scrollOff);
 
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero)
@@ -1662,7 +1683,7 @@ namespace HomeDashboardPanel
 
             var rootGrid = new Grid();
             rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Title bar
-            rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Settings cards
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Settings cards
             rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Native footer bar
 
             // === 1. NATIVE WIN11 DRAGGABLE TITLE BAR ===
@@ -1947,7 +1968,32 @@ namespace HomeDashboardPanel
             var centerHeader = MakeCardHeader("\uE8E3", "Центрировать меню «Пуск»", "Сдвигать «Пуск» вправо для центровки композиции", fgMain, fgMuted, fgAccent, centerToggle);
             body.Children.Add(MakeSettingsCard(centerHeader, t.CardBg, t.CardBorder, new Thickness(0, 0, 0, 10)));
 
-            // Card 6: App Update from GitHub Releases
+            // Card 6: Windows Notifications (master toggle + per-category toggles)
+            var notifyMasterToggle = MakeFluentToggle(_notifyEnabled, val =>
+            {
+                _notifyEnabled = val;
+                RefreshThemeVisuals();
+            });
+            var notifyHeader = MakeCardHeader("\uEA8F", "Уведомления Windows", "Системные баннеры о событиях и обновлениях", fgMain, fgMuted, fgAccent, notifyMasterToggle);
+            var notifyContent = new StackPanel();
+            notifyContent.Children.Add(notifyHeader);
+
+            if (_notifyEnabled)
+            {
+                notifyContent.Children.Add(new Border
+                {
+                    Height = 1,
+                    Background = B(t.CardBorder),
+                    Margin = new Thickness(0, 10, 0, 6)
+                });
+                notifyContent.Children.Add(MakeSubToggleRow("\uE945", "Сеть 220В", "Отключение и восстановление питания", _notifyGrid, val => { _notifyGrid = val; }, fgMain, fgMuted));
+                notifyContent.Children.Add(MakeSubToggleRow("\uE83F", "Низкий заряд АКБ", "При разряде ниже 20% и 10%", _notifyBattery, val => { _notifyBattery = val; }, fgMain, fgMuted));
+                notifyContent.Children.Add(MakeSubToggleRow("\uE774", "Канал интернета", "Смена провайдера или переход на LTE", _notifyInternet, val => { _notifyInternet = val; }, fgMain, fgMuted));
+                notifyContent.Children.Add(MakeSubToggleRow("\uE895", "Обновления виджета", "Выход новой версии на GitHub", _notifyUpdates, val => { _notifyUpdates = val; }, fgMain, fgMuted));
+            }
+            body.Children.Add(MakeSettingsCard(notifyContent, t.CardBg, t.CardBorder, new Thickness(0, 0, 0, 10)));
+
+            // Card 7: App Update from GitHub Releases
             bool hasUpd = (_updateInfo != null && _updateInfo.HasUpdate);
             string updSub = _updateBusy
                 ? "Загрузка и проверка..."
@@ -2059,8 +2105,14 @@ namespace HomeDashboardPanel
             if (!string.IsNullOrEmpty(_lastStatusMsg))
                 SetStatus(_lastStatusMsg, _lastStatusSev);
 
-            Grid.SetRow(body, 1);
-            rootGrid.Children.Add(body);
+            _bodyScroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = body
+            };
+            Grid.SetRow(_bodyScroll, 1);
+            rootGrid.Children.Add(_bodyScroll);
 
             // === 3. FULL-BLEED NATIVE WIN11 FOOTER BAR ===
             var footerBar = new Border
@@ -2434,6 +2486,52 @@ namespace HomeDashboardPanel
             return outer;
         }
 
+        private UIElement MakeSubToggleRow(string glyph, string title, string subtitle, bool initial, Action<bool> onChanged, Brush fgMain, Brush fgMuted)
+        {
+            var g = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var ico = new TextBlock
+            {
+                Text = glyph,
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 13,
+                Foreground = fgMuted,
+                VerticalAlignment = VerticalAlignment.Center,
+                Width = 22,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+
+            var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+            txt.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 12,
+                FontWeight = FontWeights.Normal,
+                Foreground = fgMain,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            txt.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                FontSize = 10.5,
+                Foreground = fgMuted,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var toggle = MakeFluentToggle(initial, onChanged);
+            Grid.SetColumn(ico, 0);
+            Grid.SetColumn(txt, 1);
+            Grid.SetColumn(toggle, 2);
+            g.Children.Add(ico);
+            g.Children.Add(txt);
+            g.Children.Add(toggle);
+            return g;
+        }
+
         private UIElement MakeFluentToggle(bool initial, Action<bool> onChanged)
         {
             bool state = initial;
@@ -2678,6 +2776,11 @@ namespace HomeDashboardPanel
                 Theme = _selectedThemeId,
                 CenterStart = _centerStart,
                 UpdateCheckMinutes = _updateCheckMinutes,
+                NotifyEnabled = _notifyEnabled,
+                NotifyGrid = _notifyGrid,
+                NotifyBattery = _notifyBattery,
+                NotifyInternet = _notifyInternet,
+                NotifyUpdates = _notifyUpdates,
                 HomeName = _baseConfig.HomeName,
                 StationName = _baseConfig.StationName,
                 Isp1Name = _baseConfig.Isp1Name,
@@ -2985,6 +3088,16 @@ namespace HomeDashboardPanel
         private DispatcherTimer _updateTimer;
         private int _updateCheckInFlight = 0;
 
+        // Windows notification state tracking (no alerts on initial poll)
+        private bool _notifyBaselineReady = false;
+        private bool _prevGridOn = true;
+        private string _prevNetKey = "";
+        private int _lowBatAlertLevel = 0;
+        private DateTime _lastGridNotifyUtc = DateTime.MinValue;
+        private DateTime _lastNetNotifyUtc = DateTime.MinValue;
+        private string _notifiedUpdateVersion = "";
+        private string _lastNotifyAction = "dashboard";
+
         public PanelWindow()
         {
             _config = LoadConfig();
@@ -3078,6 +3191,19 @@ namespace HomeDashboardPanel
                             _latestUpdate = res;
                             UpdateSettingsBadgeVisual();
                             if (_settingsWin != null) _settingsWin.ApplyExternalUpdateResult(res);
+                            if (res.HasUpdate
+                                && _config != null
+                                && _config.NotifyEnabled
+                                && _config.NotifyUpdates
+                                && !string.Equals(_notifiedUpdateVersion, res.LatestVersion, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _notifiedUpdateVersion = res.LatestVersion;
+                                ShowWindowsNotification(
+                                    "Доступно обновление v" + res.LatestVersion,
+                                    "Нажмите, чтобы открыть настройки и установить новую версию.",
+                                    System.Windows.Forms.ToolTipIcon.Info,
+                                    "settings");
+                            }
                         }));
                     }
                 }
@@ -3852,6 +3978,11 @@ namespace HomeDashboardPanel
                     cfg.Theme = ThemeManager.NormalizeId(JStr(dict, "theme", "system"));
                     cfg.CenterStart = JBool(dict, "center_start", true);
                     cfg.UpdateCheckMinutes = PanelConfig.NormalizeUpdateCheckMinutes(JInt(dict, "update_check_minutes", 180));
+                    cfg.NotifyEnabled = JBool(dict, "notify_enabled", true);
+                    cfg.NotifyGrid = JBool(dict, "notify_grid", true);
+                    cfg.NotifyBattery = JBool(dict, "notify_battery", true);
+                    cfg.NotifyInternet = JBool(dict, "notify_internet", true);
+                    cfg.NotifyUpdates = JBool(dict, "notify_updates", true);
                     string hn = JStr(dict, "home_name", "").Trim();
                     string sn = JStr(dict, "station_name", "").Trim();
                     string i1 = JStr(dict, "isp1_name", "").Trim();
@@ -3882,6 +4013,11 @@ namespace HomeDashboardPanel
                     { "theme", ThemeManager.NormalizeId(cfg.Theme) },
                     { "center_start", cfg.CenterStart },
                     { "update_check_minutes", PanelConfig.NormalizeUpdateCheckMinutes(cfg.UpdateCheckMinutes) },
+                    { "notify_enabled", cfg.NotifyEnabled },
+                    { "notify_grid", cfg.NotifyGrid },
+                    { "notify_battery", cfg.NotifyBattery },
+                    { "notify_internet", cfg.NotifyInternet },
+                    { "notify_updates", cfg.NotifyUpdates },
                     { "home_name", cfg.HomeName ?? "Умный дом" },
                     { "station_name", cfg.StationName ?? "АКБ" },
                     { "isp1_name", cfg.Isp1Name ?? "WAN 1" },
@@ -3946,6 +4082,8 @@ namespace HomeDashboardPanel
                         {
                             _hasLiveData = false;
                             _lastSuccessUtc = DateTime.MinValue;
+                            _notifyBaselineReady = false;
+                            _lowBatAlertLevel = 0;
                             if (string.IsNullOrEmpty(_config.Token))
                             {
                                 _data = LoadInitialPlaceholder();
@@ -4104,6 +4242,7 @@ namespace HomeDashboardPanel
                             _config.LteName = fresh.LteName;
                             SaveConfig(_config);
                         }
+                        ProcessTelemetryNotifications(fresh);
                         _data = fresh;
                         ApplyData(_data);
                     }
@@ -4910,12 +5049,158 @@ namespace HomeDashboardPanel
 
         private TrayMenuWindow _activeTrayMenu;
 
+        private static string GetNetNotifyKey(DashboardData d)
+        {
+            if (d == null) return "";
+            if (!d.WanOnline && !d.WwanOnline) return "offline";
+            if (!string.IsNullOrEmpty(d.WanName) && d.WanName != "-") return d.WanName.Trim();
+            if (!string.IsNullOrEmpty(d.ActiveIspKey)) return d.ActiveIspKey.Trim();
+            return "";
+        }
+
+        private void ShowWindowsNotification(string title, string message, System.Windows.Forms.ToolTipIcon icon, string clickAction)
+        {
+            if (_trayIcon == null || !_trayIcon.Visible || _config == null || !_config.NotifyEnabled) return;
+            try
+            {
+                _lastNotifyAction = clickAction ?? "dashboard";
+                _trayIcon.BalloonTipTitle = title ?? _config.HomeName;
+                _trayIcon.BalloonTipText = message ?? "";
+                _trayIcon.BalloonTipIcon = icon;
+                _trayIcon.ShowBalloonTip(5000);
+            }
+            catch { }
+        }
+
+        private void ProcessTelemetryNotifications(DashboardData fresh)
+        {
+            if (fresh == null || fresh.Auth != AuthState.Ok || !fresh.RouterOnline) return;
+
+            string curNetKey = GetNetNotifyKey(fresh);
+            if (!_notifyBaselineReady)
+            {
+                _prevGridOn = fresh.GridOn;
+                _prevNetKey = curNetKey;
+                if (fresh.PowerOnline && !fresh.GridOn)
+                    _lowBatAlertLevel = (fresh.Soc <= 10) ? 2 : ((fresh.Soc <= 20) ? 1 : 0);
+                else
+                    _lowBatAlertLevel = 0;
+                _notifyBaselineReady = true;
+                return;
+            }
+
+            DateTime now = DateTime.UtcNow;
+
+            // 1. AC 220V grid outage / recovery
+            if (fresh.PowerOnline && fresh.GridOn != _prevGridOn)
+            {
+                _prevGridOn = fresh.GridOn;
+                if (_config != null && _config.NotifyEnabled && _config.NotifyGrid &&
+                    (now - _lastGridNotifyUtc).TotalSeconds >= 15)
+                {
+                    _lastGridNotifyUtc = now;
+                    if (!fresh.GridOn)
+                    {
+                        string sub = string.IsNullOrEmpty(fresh.PowerSubtitle) ? "" : (" (" + fresh.PowerSubtitle + ")");
+                        ShowWindowsNotification(
+                            fresh.HomeName + " — Нет сети 220В",
+                            string.Format("Питание от {0}: {1}%{2}", fresh.StationName, fresh.Soc, sub),
+                            System.Windows.Forms.ToolTipIcon.Warning,
+                            "dashboard");
+                    }
+                    else
+                    {
+                        ShowWindowsNotification(
+                            fresh.HomeName + " — Сеть 220В восстановлена",
+                            string.Format("Напряжение: {0} В · {1}: {2}%", fresh.GridV, fresh.StationName, fresh.Soc),
+                            System.Windows.Forms.ToolTipIcon.Info,
+                            "dashboard");
+                    }
+                }
+            }
+
+            // 2. Low battery level thresholds (20% and 10% with hysteresis reset at >= 25%)
+            if (fresh.PowerOnline)
+            {
+                if (fresh.Soc >= 25)
+                {
+                    _lowBatAlertLevel = 0;
+                }
+                else if (!fresh.GridOn && !fresh.BatCharging && _config != null && _config.NotifyEnabled && _config.NotifyBattery)
+                {
+                    if (fresh.Soc <= 10 && _lowBatAlertLevel < 2)
+                    {
+                        _lowBatAlertLevel = 2;
+                        ShowWindowsNotification(
+                            string.Format("{0} — Критический заряд {1}%", fresh.StationName, fresh.Soc),
+                            string.IsNullOrEmpty(fresh.PowerSubtitle) ? "Заряд станции ниже 10%" : fresh.PowerSubtitle,
+                            System.Windows.Forms.ToolTipIcon.Error,
+                            "dashboard");
+                    }
+                    else if (fresh.Soc <= 20 && _lowBatAlertLevel < 1)
+                    {
+                        _lowBatAlertLevel = 1;
+                        ShowWindowsNotification(
+                            string.Format("{0} — Низкий заряд {1}%", fresh.StationName, fresh.Soc),
+                            string.IsNullOrEmpty(fresh.PowerSubtitle) ? "Заряд станции ниже 20%" : fresh.PowerSubtitle,
+                            System.Windows.Forms.ToolTipIcon.Warning,
+                            "dashboard");
+                    }
+                }
+            }
+
+            // 3. Internet channel switch / outage
+            if (!string.IsNullOrEmpty(curNetKey) && !string.Equals(curNetKey, _prevNetKey, StringComparison.OrdinalIgnoreCase))
+            {
+                string prevLabel = _prevNetKey;
+                _prevNetKey = curNetKey;
+                if (_config != null && _config.NotifyEnabled && _config.NotifyInternet &&
+                    (now - _lastNetNotifyUtc).TotalSeconds >= 15)
+                {
+                    _lastNetNotifyUtc = now;
+                    if (curNetKey == "offline")
+                    {
+                        ShowWindowsNotification(
+                            fresh.HomeName + " — Нет интернета",
+                            "Все каналы интернета недоступны",
+                            System.Windows.Forms.ToolTipIcon.Error,
+                            "dashboard");
+                    }
+                    else
+                    {
+                        string msg = (!string.IsNullOrEmpty(prevLabel) && prevLabel != "offline")
+                            ? string.Format("Переключение: {0} → {1}", prevLabel, fresh.WanName)
+                            : ("Активный канал: " + fresh.WanName);
+                        var ico = (!fresh.WanOnline && fresh.WwanOnline)
+                            ? System.Windows.Forms.ToolTipIcon.Warning
+                            : System.Windows.Forms.ToolTipIcon.Info;
+                        ShowWindowsNotification(
+                            fresh.HomeName + " — Интернет: " + fresh.WanName,
+                            msg,
+                            ico,
+                            "dashboard");
+                    }
+                }
+            }
+        }
+
         private void SetupTrayIcon()
         {
             _trayIcon = new System.Windows.Forms.NotifyIcon
             {
                 Visible = false,
                 Text = _config != null ? _config.HomeName : "Умный дом"
+            };
+
+            _trayIcon.BalloonTipClicked += (s, e) =>
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_lastNotifyAction == "settings")
+                        OpenSettings();
+                    else
+                        OpenDashboard();
+                }));
             };
 
             _trayIcon.MouseUp += (s, e) =>
