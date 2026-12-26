@@ -3989,16 +3989,14 @@ namespace HomeDashboardPanel
                 }
                 else
                 {
-                    d.GridSubtitle = acOutW > 0
-                        ? string.Format("От АКБ · {0} Вт", acOutW)
-                        : "От АКБ";
+                    d.GridSubtitle = "Резервное питание";
                 }
 
                 string estStr = FormatDurationMin(estMin);
                 if (!gridOn || batStatus == 2 || batW < -15)
                 {
                     d.BatCharging = false;
-                    int disW = Math.Abs(batW);
+                    int disW = (acOutW > 0) ? acOutW : Math.Abs(batW);
                     d.PowerSubtitle = disW > 0 ? string.Format("↓ {0} Вт", disW) : "От АКБ";
                     if (!string.IsNullOrEmpty(estStr)) d.PowerSubtitle += " · ~" + estStr;
                 }
