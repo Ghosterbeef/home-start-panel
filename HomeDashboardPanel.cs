@@ -52,7 +52,7 @@ namespace HomeDashboardPanel
         public const string AssetFileName = "HomeDashboardPanel.exe";
         public const string ChecksumFileName = "SHA256SUMS.txt";
 
-        private static void EnsureTls12()
+        internal static void EnsureTls12()
         {
             try
             {
@@ -82,7 +82,7 @@ namespace HomeDashboardPanel
             return false;
         }
 
-        private static bool IsAllowedGitHubUrl(string url)
+        internal static bool IsAllowedGitHubUrl(string url)
         {
             try
             {
@@ -96,7 +96,7 @@ namespace HomeDashboardPanel
             catch { return false; }
         }
 
-        private static HttpWebRequest CreateNoCacheRequest(string url, string method, int timeoutMs)
+        internal static HttpWebRequest CreateNoCacheRequest(string url, string method, int timeoutMs)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = method;
@@ -109,7 +109,7 @@ namespace HomeDashboardPanel
             return req;
         }
 
-        private static bool CheckAssetExists(string url)
+        internal static bool CheckAssetExists(string url)
         {
             try
             {
@@ -298,7 +298,7 @@ namespace HomeDashboardPanel
             }
         }
 
-        private static string ComputeSha256(string filePath)
+        internal static string ComputeSha256(string filePath)
         {
             using (var sha = SHA256.Create())
             using (var fs = File.OpenRead(filePath))
@@ -310,7 +310,7 @@ namespace HomeDashboardPanel
             }
         }
 
-        private static string FetchExpectedSha256(string shaUrl)
+        internal static string FetchExpectedSha256(string shaUrl, string assetName)
         {
             if (string.IsNullOrEmpty(shaUrl) || !IsAllowedGitHubUrl(shaUrl)) return null;
             EnsureTls12();
@@ -324,7 +324,7 @@ namespace HomeDashboardPanel
                 {
                     string trimmed = line.Trim();
                     if (string.IsNullOrEmpty(trimmed)) continue;
-                    if (trimmed.IndexOf(AssetFileName, StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (trimmed.IndexOf(assetName, StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         var parts = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                         if (parts.Length >= 1 && parts[0].Length == 64)
@@ -369,7 +369,7 @@ namespace HomeDashboardPanel
 
             if (!string.IsNullOrEmpty(info.Sha256Url))
             {
-                string expected = FetchExpectedSha256(info.Sha256Url);
+                string expected = FetchExpectedSha256(info.Sha256Url, AssetFileName);
                 if (!string.IsNullOrEmpty(expected))
                 {
                     string actual = ComputeSha256(newPath);
@@ -433,6 +433,207 @@ namespace HomeDashboardPanel
             Process.Start(psi);
 
             if (onShutdown != null) onShutdown();
+        }
+    }
+
+    public static class LockScreenWidgetManager
+    {
+        public const string ZipAssetFileName = "LockScreenWidget.zip";
+        public const string PackageName = "HomeStartPanel.LockScreenWidget";
+
+        public static string GetInstallDir()
+        {
+            string exeDir = System.IO.Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
+            return System.IO.Path.Combine(exeDir, "LockScreenWidget");
+        }
+
+        public static bool IsDeveloperModeEnabled()
+        {
+            try
+            {
+                using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"))
+                {
+                    if (key == null) return false;
+                    object val = key.GetValue("AllowDevelopmentWithoutDevLicense");
+                    return val != null && Convert.ToInt32(val) == 1;
+                }
+            }
+            catch { return false; }
+        }
+
+        public static bool IsInstalled()
+        {
+            try
+            {
+                string dir = GetInstallDir();
+                return File.Exists(System.IO.Path.Combine(dir, "HomeStartPanelWidget.exe"))
+                    && File.Exists(System.IO.Path.Combine(dir, "AppxManifest.xml"));
+            }
+            catch { return false; }
+        }
+
+        public static string GetInstalledSha256()
+        {
+            try
+            {
+                string p = System.IO.Path.Combine(GetInstallDir(), "installed_sha256.txt");
+                if (File.Exists(p)) return (File.ReadAllText(p, Encoding.UTF8) ?? "").Trim().ToLowerInvariant();
+            }
+            catch { }
+            return "";
+        }
+
+        public static void OpenDeveloperSettings()
+        {
+            try { Process.Start(new ProcessStartInfo("ms-settings:developers") { UseShellExecute = true }); } catch { }
+        }
+
+        public static void OpenLockScreenSettings()
+        {
+            try { Process.Start(new ProcessStartInfo("ms-settings:lockscreen") { UseShellExecute = true }); } catch { }
+        }
+
+        private static int RunHiddenPowerShell(string script, int timeoutMs, out string stdErr)
+        {
+            stdErr = "";
+            string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hsp_lsw_" + Guid.NewGuid().ToString("N") + ".ps1");
+            try
+            {
+                File.WriteAllText(tmp, script, new UTF8Encoding(false));
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + tmp + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    string err = proc.StandardError.ReadToEnd();
+                    proc.WaitForExit(timeoutMs);
+                    stdErr = (err ?? "").Trim();
+                    return proc.HasExited ? proc.ExitCode : -1;
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+
+        public static bool InstallOrUpdate(UpdateCheckResult releaseInfo, bool onlyIfChanged, Action<string> onProgress)
+        {
+            if (!IsDeveloperModeEnabled())
+                throw new Exception("Включите «Режим разработчика» в Параметрах Windows");
+
+            AppUpdater.EnsureTls12();
+            var info = releaseInfo;
+            if (info == null || string.IsNullOrEmpty(info.TagName))
+                info = AppUpdater.CheckLatest();
+            if (info == null || !info.Success || string.IsNullOrEmpty(info.TagName))
+                throw new Exception("Не удалось получить данные о последнем релизе GitHub");
+
+            string escTag = Uri.EscapeDataString(info.TagName);
+            string zipUrl = "https://github.com/" + AppUpdater.GitHubRepo + "/releases/download/" + escTag + "/" + ZipAssetFileName;
+            string shaUrl = "https://github.com/" + AppUpdater.GitHubRepo + "/releases/download/" + escTag + "/" + AppUpdater.ChecksumFileName;
+
+            if (!AppUpdater.IsAllowedGitHubUrl(zipUrl))
+                throw new Exception("Недопустимый URL загрузки");
+
+            if (!AppUpdater.CheckAssetExists(zipUrl))
+            {
+                if (onlyIfChanged) return false;
+                throw new Exception("В релизе " + info.TagName + " отсутствует " + ZipAssetFileName);
+            }
+
+            string expectedSha = null;
+            try { expectedSha = AppUpdater.FetchExpectedSha256(shaUrl, ZipAssetFileName); } catch { }
+
+            if (onlyIfChanged && !string.IsNullOrEmpty(expectedSha))
+            {
+                string installedSha = GetInstalledSha256();
+                if (!string.IsNullOrEmpty(installedSha) &&
+                    installedSha.Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false; // Lock screen widget unchanged in this release
+                }
+            }
+
+            if (onProgress != null) onProgress("Скачивание виджета экрана блокировки (" + info.TagName + ")...");
+
+            string installDir = GetInstallDir();
+            string parentDir = System.IO.Path.GetDirectoryName(installDir);
+            string zipTmp = System.IO.Path.Combine(parentDir, ZipAssetFileName + ".tmp");
+            try { if (File.Exists(zipTmp)) File.Delete(zipTmp); } catch { }
+
+            try
+            {
+                var req = AppUpdater.CreateNoCacheRequest(zipUrl, "GET", 120000);
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var stream = resp.GetResponseStream())
+                using (var fs = new FileStream(zipTmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    stream.CopyTo(fs);
+                }
+
+                var fi = new FileInfo(zipTmp);
+                if (!fi.Exists || fi.Length < 65536)
+                    throw new Exception("Загруженный архив повреждён");
+
+                string actualSha = AppUpdater.ComputeSha256(zipTmp);
+                if (!string.IsNullOrEmpty(expectedSha) &&
+                    !actualSha.Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new Exception("Контрольная сумма SHA-256 архива не совпала");
+                }
+
+                if (onProgress != null) onProgress("Распаковка и регистрация мини-приложения в Windows...");
+
+                string ps =
+                    "$ErrorActionPreference = 'Stop'\r\n" +
+                    "$dir = '" + installDir.Replace("'", "''") + "'\r\n" +
+                    "$zip = '" + zipTmp.Replace("'", "''") + "'\r\n" +
+                    "$sha = '" + actualSha + "'\r\n" +
+                    "Stop-Process -Name 'HomeStartPanelWidget' -Force -ErrorAction SilentlyContinue\r\n" +
+                    "Start-Sleep -Milliseconds 350\r\n" +
+                    "New-Item -ItemType Directory -Force -Path $dir | Out-Null\r\n" +
+                    "Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force\r\n" +
+                    "Set-Content -Path (Join-Path $dir 'installed_sha256.txt') -Value $sha -Encoding Ascii\r\n" +
+                    "$manifest = Join-Path $dir 'AppxManifest.xml'\r\n" +
+                    "$ex = Get-AppxPackage -Name '" + PackageName + "' -ErrorAction SilentlyContinue\r\n" +
+                    "if ($ex) { Add-AppxPackage -Register $manifest -ForceApplicationShutdown } else { Add-AppxPackage -Register $manifest }\r\n" +
+                    "Stop-Process -Name 'WidgetService','WidgetBoard' -Force -ErrorAction SilentlyContinue\r\n";
+
+                string err;
+                int code = RunHiddenPowerShell(ps, 90000, out err);
+                if (code != 0)
+                    throw new Exception(string.IsNullOrEmpty(err) ? ("Ошибка регистрации (код " + code + ")") : err);
+
+                return true;
+            }
+            finally
+            {
+                try { if (File.Exists(zipTmp)) File.Delete(zipTmp); } catch { }
+            }
+        }
+
+        public static void Uninstall()
+        {
+            string installDir = GetInstallDir();
+            string ps =
+                "$ErrorActionPreference = 'SilentlyContinue'\r\n" +
+                "Stop-Process -Name 'HomeStartPanelWidget' -Force\r\n" +
+                "Start-Sleep -Milliseconds 350\r\n" +
+                "$ex = Get-AppxPackage -Name '" + PackageName + "'\r\n" +
+                "if ($ex) { Remove-AppxPackage -Package $ex.PackageFullName }\r\n" +
+                "Stop-Process -Name 'WidgetService','WidgetBoard' -Force\r\n" +
+                "Start-Sleep -Milliseconds 300\r\n" +
+                "if (Test-Path '" + installDir.Replace("'", "''") + "') { Remove-Item -Recurse -Force '" + installDir.Replace("'", "''") + "' }\r\n";
+            string err;
+            RunHiddenPowerShell(ps, 30000, out err);
         }
     }
     public enum AuthState
@@ -1507,6 +1708,7 @@ namespace HomeDashboardPanel
         private bool _saved = false;
         private UpdateCheckResult _updateInfo;
         private bool _updateBusy = false;
+        private bool _lockWidgetBusy = false;
 
         private TextBox _tbUrl;
         private PasswordBox _pbToken;
@@ -1998,7 +2200,67 @@ namespace HomeDashboardPanel
             }
             body.Children.Add(MakeSettingsCard(notifyContent, t.CardBg, t.CardBorder, new Thickness(0, 0, 0, 10)));
 
-            // Card 7: App Update from GitHub Releases
+            // Card 7: Lock Screen Widget companion
+            bool lswInstalled = LockScreenWidgetManager.IsInstalled();
+            bool devModeOn = LockScreenWidgetManager.IsDeveloperModeEnabled();
+            string lswSub = _lockWidgetBusy
+                ? "Выполняется операция..."
+                : (lswInstalled
+                    ? "Установлен · добавьте в Параметрах экрана блокировки"
+                    : (devModeOn
+                        ? "Сеть 220В, АКБ и интернет на экране блокировки"
+                        : "Требуется Режим разработчика в Параметрах Windows"));
+
+            UIElement lswRight;
+            if (lswInstalled)
+            {
+                var lswBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                TextBlock dLsw1, dLsw2;
+                var btnLswCfg = MakeFluentButton("\uE713", "Настроить", t.CtrlBg, t.CtrlHover, t.CtrlBorder, fgMain, false, () => LockScreenWidgetManager.OpenLockScreenSettings(), out dLsw1);
+                btnLswCfg.Height = 30;
+                btnLswCfg.Margin = new Thickness(0, 0, 6, 0);
+                btnLswCfg.ToolTip = "Открыть Параметры экрана блокировки Windows";
+                var btnLswDel = MakeFluentButton("\uE74D", "", t.CtrlBg, t.CtrlHover, t.CtrlBorder, fgMain, true, () => UninstallLockScreenWidget(), out dLsw2);
+                btnLswDel.Width = 30;
+                btnLswDel.Height = 30;
+                btnLswDel.ToolTip = "Удалить мини-приложение экрана блокировки";
+                lswBtns.Children.Add(btnLswCfg);
+                lswBtns.Children.Add(btnLswDel);
+                lswRight = lswBtns;
+            }
+            else if (!devModeOn)
+            {
+                var lswBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                TextBlock dDev1, dDev2;
+                var btnDevOpen = MakeFluentButton("\uE8A7", "Включить", t.CtrlBg, t.CtrlHover, t.CtrlBorder, fgMain, false, () => LockScreenWidgetManager.OpenDeveloperSettings(), out dDev1);
+                btnDevOpen.Height = 30;
+                btnDevOpen.Margin = new Thickness(0, 0, 6, 0);
+                btnDevOpen.ToolTip = "Открыть «Для разработчиков» в Параметрах Windows";
+                var btnDevRef = MakeFluentButton("\uE72C", "", t.CtrlBg, t.CtrlHover, t.CtrlBorder, fgMain, true, () => RefreshThemeVisuals(), out dDev2);
+                btnDevRef.Width = 30;
+                btnDevRef.Height = 30;
+                btnDevRef.ToolTip = "Проверить статус Режима разработчика";
+                lswBtns.Children.Add(btnDevOpen);
+                lswBtns.Children.Add(btnDevRef);
+                lswRight = lswBtns;
+            }
+            else
+            {
+                TextBlock dLswInst;
+                var btnLswInst = MakeFluentButton(
+                    "\uE896",
+                    _lockWidgetBusy ? "Установка..." : "Установить",
+                    t.CtrlBg, t.CtrlHover, t.CtrlBorder,
+                    fgMain, false,
+                    () => InstallLockScreenWidget(),
+                    out dLswInst);
+                btnLswInst.Height = 32;
+                lswRight = btnLswInst;
+            }
+            var lswHeader = MakeCardHeader("\uE72E", "Виджет экрана блокировки", lswSub, fgMain, fgMuted, fgAccent, lswRight);
+            body.Children.Add(MakeSettingsCard(lswHeader, t.CardBg, t.CardBorder, new Thickness(0, 0, 0, 10)));
+
+            // Card 8: App Update from GitHub Releases
             bool hasUpd = (_updateInfo != null && _updateInfo.HasUpdate);
             string updSub = _updateBusy
                 ? "Загрузка и проверка..."
@@ -2878,9 +3140,75 @@ namespace HomeDashboardPanel
             });
         }
 
+        private void InstallLockScreenWidget()
+        {
+            if (_lockWidgetBusy || _updateBusy) return;
+            _lockWidgetBusy = true;
+            SetStatus("Подготовка к установке виджета экрана блокировки...", "info");
+            RefreshThemeVisuals();
+
+            var info = _updateInfo;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    LockScreenWidgetManager.InstallOrUpdate(info, false, msg =>
+                    {
+                        Dispatcher.BeginInvoke(new Action(() => SetStatus(msg, "info")));
+                    });
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        _lockWidgetBusy = false;
+                        SetStatus("Виджет экрана блокировки установлен! Нажмите «Настроить», чтобы добавить его в Windows.", "ok");
+                        RefreshThemeVisuals();
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        _lockWidgetBusy = false;
+                        SetStatus("Не удалось установить виджет: " + ex.Message, "err");
+                        RefreshThemeVisuals();
+                    }));
+                }
+            });
+        }
+
+        private void UninstallLockScreenWidget()
+        {
+            if (_lockWidgetBusy || _updateBusy) return;
+            _lockWidgetBusy = true;
+            SetStatus("Удаление виджета экрана блокировки...", "info");
+            RefreshThemeVisuals();
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    LockScreenWidgetManager.Uninstall();
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        _lockWidgetBusy = false;
+                        SetStatus("Виджет экрана блокировки удалён.", "ok");
+                        RefreshThemeVisuals();
+                    }));
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        _lockWidgetBusy = false;
+                        SetStatus("Ошибка удаления: " + ex.Message, "err");
+                        RefreshThemeVisuals();
+                    }));
+                }
+            });
+        }
+
         private void StartDownloadAndApplyUpdate()
         {
-            if (_updateBusy || _updateInfo == null || !_updateInfo.HasUpdate) return;
+            if (_updateBusy || _lockWidgetBusy || _updateInfo == null || !_updateInfo.HasUpdate) return;
             _updateBusy = true;
             SetStatus("Скачивание версии v" + _updateInfo.LatestVersion + " и проверка SHA-256...", "info");
             RefreshThemeVisuals();
@@ -2891,6 +3219,17 @@ namespace HomeDashboardPanel
                 try
                 {
                     string newPath = AppUpdater.DownloadAndVerify(info);
+                    if (LockScreenWidgetManager.IsInstalled() && LockScreenWidgetManager.IsDeveloperModeEnabled())
+                    {
+                        try
+                        {
+                            LockScreenWidgetManager.InstallOrUpdate(info, true, msg =>
+                            {
+                                Dispatcher.BeginInvoke(new Action(() => SetStatus(msg, "info")));
+                            });
+                        }
+                        catch { }
+                    }
                     Dispatcher.BeginInvoke(new Action(() =>
                     {
                         SetStatus("Обновление готово — перезапуск приложения...", "ok");

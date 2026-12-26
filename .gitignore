@@ -6,10 +6,13 @@ _apply_update.ps1
 
 # Build outputs
 dist/
+LockScreenWidget/bin/
+LockScreenWidget/obj/
 *.exe
 *.exe.bak
 *.exe.new
 *.pdb
+*.zip
 SHA256SUMS.txt
 
 # IDE / OS
