@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $src  = Join-Path $root "HomeDashboardPanel.cs"
+$dashSrc = Join-Path $root "DashboardWindow.cs"
 $ico  = Join-Path $root "app.ico"
 
 if ($Install) {
@@ -47,7 +48,7 @@ $wpf = "$fx\WPF"
     "/r:$fx\System.Windows.Forms.dll" `
     "/r:$fx\System.Drawing.dll" `
     "/r:$fx\System.Web.Extensions.dll" `
-    $compileSrc
+    $compileSrc $dashSrc
 
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed (exit $LASTEXITCODE)" }
 

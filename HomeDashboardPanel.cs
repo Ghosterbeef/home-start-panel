@@ -1345,7 +1345,7 @@ namespace HomeDashboardPanel
 
             var stack = new StackPanel();
             stack.Children.Add(MakeItem("\uE8A1", "Показать панель", true, false, () => { SafeClose(); onTogglePanel(); }));
-            stack.Children.Add(MakeItem("\uE774", "Открыть веб-дашборд", false, false, () => { SafeClose(); onOpenDash(); }));
+            stack.Children.Add(MakeItem("\uE774", "Открыть дашборд", false, false, () => { SafeClose(); onOpenDash(); }));
             stack.Children.Add(MakeItem("\uE72C", "Обновить данные", false, false, () => { SafeClose(); onRefresh(); }));
             stack.Children.Add(MakeSeparator());
             stack.Children.Add(MakeItem("\uE713", "Настройки...", false, false, () => { SafeClose(); onOpenSettings(); }));
@@ -2116,6 +2116,7 @@ namespace HomeDashboardPanel
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Content = body
             };
+            _bodyScroll.Resources[typeof(ScrollBar)] = DashboardWindow.CreateFluentScrollBarStyle(t.IsLight);
             Grid.SetRow(_bodyScroll, 1);
             rootGrid.Children.Add(_bodyScroll);
 
@@ -3090,6 +3091,7 @@ namespace HomeDashboardPanel
         private Ellipse _settingsUpdateDot;
         private UpdateCheckResult _latestUpdate;
         private SettingsWindow _settingsWin;
+        private DashboardWindow _dashboardWin;
         private DispatcherTimer _updateTimer;
         private int _updateCheckInFlight = 0;
 
@@ -3278,6 +3280,10 @@ namespace HomeDashboardPanel
             BuildUI();
             if (_data != null)
                 ApplyData(_data);
+            if (_dashboardWin != null)
+            {
+                try { _dashboardWin.UpdateConfigAndTheme(_config, _activeThemeId); } catch { }
+            }
         }
 
         private string MapSemanticColor(string hex)
@@ -3329,7 +3335,7 @@ namespace HomeDashboardPanel
                 BorderThickness = new Thickness(1.5),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Cursor = Cursors.Hand,
-                ToolTip = "Открыть веб-дашборд"
+                ToolTip = "Открыть дашборд"
             };
             _headerBadgeBorder.MouseLeftButtonUp += (s, e) => OpenDashboard();
 
@@ -3585,7 +3591,7 @@ namespace HomeDashboardPanel
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
                 Cursor = Cursors.Hand,
-                ToolTip = "Открыть веб-дашборд"
+                ToolTip = "Открыть дашборд"
             };
             AttachHover(btnDash, "#00FFFFFF", t.FooterHover);
             btnDash.MouseLeftButtonUp += (s, e) => OpenDashboard();
@@ -3803,7 +3809,7 @@ namespace HomeDashboardPanel
             });
             btnAuthDashStack.Children.Add(new TextBlock
             {
-                Text = "Открыть веб-дашборд",
+                Text = "Выпустить токен в LuCI",
                 FontSize = 12,
                 FontWeight = FontWeights.Medium,
                 Foreground = BrushFromHex(t.FgMain),
@@ -5951,30 +5957,68 @@ namespace HomeDashboardPanel
 
         private void OpenDashboard(string customBaseUrl = null, bool includeToken = true)
         {
-            try
+            if (!includeToken)
             {
-                PanelConfig targetCfg = !string.IsNullOrEmpty(customBaseUrl)
-                    ? new PanelConfig { RouterUrl = customBaseUrl }
-                    : (_config ?? new PanelConfig());
-
-                string url;
-                if (!includeToken)
+                try
                 {
-                    url = targetCfg.GetAdminDashboardUrl();
+                    PanelConfig targetCfg = !string.IsNullOrEmpty(customBaseUrl)
+                        ? new PanelConfig { RouterUrl = customBaseUrl }
+                        : (_config ?? new PanelConfig());
+                    Process.Start(new ProcessStartInfo(targetCfg.GetAdminDashboardUrl()) { UseShellExecute = true });
                 }
-                else
+                catch { }
+                return;
+            }
+
+            if (_config == null || string.IsNullOrWhiteSpace(_config.Token))
+            {
+                OpenSettings();
+                return;
+            }
+
+            bool dismissedStart = Native.DismissStartMenuIfOpen();
+            _isPinnedStandalone = false;
+            HidePanel(true);
+
+            Action showAndFocus = () =>
+            {
+                try
                 {
-                    url = targetCfg.GetDashboardUrl();
-                    if (_config != null
-                        && !string.IsNullOrWhiteSpace(_config.Token)
-                        && (_data == null || _data.Auth == AuthState.Ok))
+                    if (_dashboardWin != null)
                     {
-                        url += "#token=" + Uri.EscapeDataString(_config.Token.Trim());
+                        if (_dashboardWin.WindowState == WindowState.Minimized)
+                            _dashboardWin.WindowState = WindowState.Normal;
+                        _dashboardWin.UpdateConfigAndTheme(_config, _activeThemeId);
+                        var existingHwnd = new WindowInteropHelper(_dashboardWin).Handle;
+                        if (existingHwnd != IntPtr.Zero) Native.ForceForegroundWindow(existingHwnd);
+                        _dashboardWin.Activate();
+                        return;
                     }
                 }
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                catch { _dashboardWin = null; }
+
+                _dashboardWin = new DashboardWindow(_config, _activeThemeId, () => OpenSettings());
+                _dashboardWin.Closed += (s, e) => { _dashboardWin = null; };
+                _dashboardWin.Show();
+                var hwnd = new WindowInteropHelper(_dashboardWin).Handle;
+                if (hwnd != IntPtr.Zero) Native.ForceForegroundWindow(hwnd);
+                _dashboardWin.Activate();
+            };
+
+            if (dismissedStart)
+            {
+                var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
+                delay.Tick += (s, e) =>
+                {
+                    delay.Stop();
+                    showAndFocus();
+                };
+                delay.Start();
             }
-            catch { }
+            else
+            {
+                showAndFocus();
+            }
         }
     }
 
