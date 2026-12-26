@@ -3264,7 +3264,7 @@ namespace HomeDashboardPanel
                 Margin = new Thickness(0, 0, 0, 8)
             };
             AttachHover(btnAuthDash, t.CtrlBg, t.CtrlHover);
-            btnAuthDash.MouseLeftButtonUp += (s, e) => OpenDashboard();
+            btnAuthDash.MouseLeftButtonUp += (s, e) => OpenDashboard(null, false);
             var btnAuthDashStack = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
             btnAuthDashStack.Children.Add(new TextBlock
             {
@@ -3551,7 +3551,7 @@ namespace HomeDashboardPanel
                             }
                         }
                     },
-                    customBase => OpenDashboard(customBase),
+                    customBase => OpenDashboard(customBase, false),
                     previewThemeId => ApplyTheme(previewThemeId),
                     () =>
                     {
@@ -5245,7 +5245,7 @@ namespace HomeDashboardPanel
             CompositionTarget.Rendering += OnAnimFrame;
         }
 
-        private void OpenDashboard(string customBaseUrl = null)
+        private void OpenDashboard(string customBaseUrl = null, bool includeToken = true)
         {
             try
             {
@@ -5258,6 +5258,13 @@ namespace HomeDashboardPanel
                 else
                 {
                     url = (_config != null) ? _config.GetDashboardUrl() : "http://192.168.1.1/control.html";
+                }
+                if (includeToken
+                    && _config != null
+                    && !string.IsNullOrWhiteSpace(_config.Token)
+                    && (_data == null || _data.Auth == AuthState.Ok))
+                {
+                    url += "#token=" + Uri.EscapeDataString(_config.Token.Trim());
                 }
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             }
