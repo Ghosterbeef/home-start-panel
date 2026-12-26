@@ -507,6 +507,11 @@ namespace HomeDashboardPanel
         {
             return GetBaseUrl() + "/control.html";
         }
+
+        public string GetAdminDashboardUrl()
+        {
+            return GetBaseUrl() + "/cgi-bin/luci/admin/network/network_core";
+        }
     }
 
     public class EventItem
@@ -5948,22 +5953,24 @@ namespace HomeDashboardPanel
         {
             try
             {
+                PanelConfig targetCfg = !string.IsNullOrEmpty(customBaseUrl)
+                    ? new PanelConfig { RouterUrl = customBaseUrl }
+                    : (_config ?? new PanelConfig());
+
                 string url;
-                if (!string.IsNullOrEmpty(customBaseUrl))
+                if (!includeToken)
                 {
-                    var tmp = new PanelConfig { RouterUrl = customBaseUrl };
-                    url = tmp.GetDashboardUrl();
+                    url = targetCfg.GetAdminDashboardUrl();
                 }
                 else
                 {
-                    url = (_config != null) ? _config.GetDashboardUrl() : "http://192.168.1.1/control.html";
-                }
-                if (includeToken
-                    && _config != null
-                    && !string.IsNullOrWhiteSpace(_config.Token)
-                    && (_data == null || _data.Auth == AuthState.Ok))
-                {
-                    url += "#token=" + Uri.EscapeDataString(_config.Token.Trim());
+                    url = targetCfg.GetDashboardUrl();
+                    if (_config != null
+                        && !string.IsNullOrWhiteSpace(_config.Token)
+                        && (_data == null || _data.Auth == AuthState.Ok))
+                    {
+                        url += "#token=" + Uri.EscapeDataString(_config.Token.Trim());
+                    }
                 }
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             }
