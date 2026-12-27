@@ -822,8 +822,12 @@ namespace HomeDashboardPanel
             Grid.SetColumn(wanCard, 0);
             netGrid.Children.Add(wanCard);
 
-            // Right: LTE + Connectivity test
-            var lteStack = new StackPanel();
+            // Right column: 2 separate cards (LTE top + Connectivity Check bottom)
+            var rightNetGrid = new Grid();
+            rightNetGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            rightNetGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(8) });
+            rightNetGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
             var lteTop = new Grid();
             lteTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             lteTop.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -833,19 +837,21 @@ namespace HomeDashboardPanel
             var lteBadge = MakeStatusPill(wwan == "online" ? "ONLINE" : "OFFLINE", wwan == "online" ? t.SemGreen : t.FgMuted);
             Grid.SetColumn(lteTitleSp, 0); Grid.SetColumn(lteBadge, 1);
             lteTop.Children.Add(lteTitleSp); lteTop.Children.Add(lteBadge);
-            lteStack.Children.Add(lteTop);
+            var lteCard = MakeCard(lteTop, new Thickness(0));
+            lteCard.Padding = new Thickness(14, 10, 14, 10);
+            Grid.SetRow(lteCard, 0);
+            rightNetGrid.Children.Add(lteCard);
 
-            lteStack.Children.Add(new Border { Height = 1, Background = B(t.CardBorder), Margin = new Thickness(0, 9, 0, 8) });
-
+            var connStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var connHeader = new Grid();
             connHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             connHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            connHeader.Children.Add(new TextBlock { Text = "Проверка связности", FontSize = 11.5, FontWeight = FontWeights.Medium, Foreground = B(t.FgSecondary), VerticalAlignment = VerticalAlignment.Center });
+            connHeader.Children.Add(new TextBlock { Text = "Проверка связности", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = B(t.FgMain), VerticalAlignment = VerticalAlignment.Center });
             var btnConn = MakeBtn("\uE774", _connLoading ? "Замер..." : "Проверить", t.CtrlBg, t.CtrlHover, t.CtrlBorder, B(t.FgMain), () => RunConnectivityCheckAsync());
             btnConn.Height = 26;
             Grid.SetColumn(btnConn, 1);
             connHeader.Children.Add(btnConn);
-            lteStack.Children.Add(connHeader);
+            connStack.Children.Add(connHeader);
 
             var connResGrid = new Grid { Margin = new Thickness(0, 8, 0, 0) };
             connResGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -854,11 +860,15 @@ namespace HomeDashboardPanel
             AddConnMiniItem(connResGrid, 0, "YouTube", _connData != null ? JDict(_connData, "youtube") : null);
             AddConnMiniItem(connResGrid, 1, "Yandex", _connData != null ? JDict(_connData, "yandex") : null);
             AddConnMiniItem(connResGrid, 2, "Telegram", _connData != null ? JDict(_connData, "telegram") : null);
-            lteStack.Children.Add(connResGrid);
+            connStack.Children.Add(connResGrid);
 
-            var lteCard = MakeCard(lteStack, new Thickness(0));
-            Grid.SetColumn(lteCard, 2);
-            netGrid.Children.Add(lteCard);
+            var connCard = MakeCard(connStack, new Thickness(0));
+            connCard.Padding = new Thickness(14, 10, 14, 10);
+            Grid.SetRow(connCard, 2);
+            rightNetGrid.Children.Add(connCard);
+
+            Grid.SetColumn(rightNetGrid, 2);
+            netGrid.Children.Add(rightNetGrid);
             stack.Children.Add(netGrid);
 
             // 3. Power Station & Grid 220V (2x2 grid)

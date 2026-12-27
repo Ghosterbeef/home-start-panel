@@ -927,6 +927,11 @@ namespace HomeDashboardPanel
                 || pname.Equals("SearchHost", StringComparison.OrdinalIgnoreCase);
         }
 
+        public const byte VK_MENU = 0x12;
+        public const int SW_SHOW = 5;
+        [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+
         public static bool DismissStartMenuIfOpen()
         {
             if (!IsStartMenuForeground()) return false;
@@ -939,21 +944,34 @@ namespace HomeDashboardPanel
         {
             if (hwnd == IntPtr.Zero) return;
             IntPtr fg = GetForegroundWindow();
+            if (fg == hwnd) return;
             uint fgPid;
             uint fgThread = (fg != IntPtr.Zero) ? GetWindowThreadProcessId(fg, out fgPid) : 0;
             uint curThread = GetCurrentThreadId();
             bool attached = false;
             try
             {
+                AllowSetForegroundWindow(-1);
                 if (fgThread != 0 && fgThread != curThread)
                     attached = AttachThreadInput(curThread, fgThread, true);
 
-                ShowWindow(hwnd, SW_RESTORE);
+                ShowWindow(hwnd, IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                 SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                 BringWindowToTop(hwnd);
                 SetForegroundWindow(hwnd);
+
+                if (GetForegroundWindow() != hwnd)
+                {
+                    keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
+                    keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                }
             }
+            catch { }
             finally
             {
                 if (attached) AttachThreadInput(curThread, fgThread, false);
@@ -4382,6 +4400,61 @@ namespace HomeDashboardPanel
             catch (Exception ex) { EntryPoint.Trace("SaveConfig EX: " + ex.Message); }
         }
 
+        private void RunAfterStartDismissed(bool dismissedStart, Action action)
+        {
+            if (!dismissedStart)
+            {
+                action();
+                return;
+            }
+            int waited = 0;
+            var poll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+            poll.Tick += (s, e) =>
+            {
+                waited += 30;
+                if (!Native.IsStartMenuForeground() || waited >= 270)
+                {
+                    poll.Stop();
+                    var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+                    settle.Tick += (s2, e2) => { settle.Stop(); action(); };
+                    settle.Start();
+                }
+            };
+            poll.Start();
+        }
+
+        private static void EnsureWindowForeground(Window win)
+        {
+            if (win == null) return;
+            try
+            {
+                if (win.WindowState == WindowState.Minimized)
+                    win.WindowState = WindowState.Normal;
+                win.Topmost = true;
+                if (!win.IsVisible) win.Show();
+                var hwnd = new WindowInteropHelper(win).Handle;
+                if (hwnd != IntPtr.Zero) Native.ForceForegroundWindow(hwnd);
+                win.Activate();
+
+                var release = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+                release.Tick += (s, e) =>
+                {
+                    release.Stop();
+                    try
+                    {
+                        if (!win.IsLoaded) return;
+                        win.Topmost = false;
+                        var h2 = new WindowInteropHelper(win).Handle;
+                        if (h2 != IntPtr.Zero) Native.ForceForegroundWindow(h2);
+                        win.Activate();
+                    }
+                    catch { }
+                };
+                release.Start();
+            }
+            catch { }
+        }
+
         private void OpenSettings()
         {
             bool dismissedStart = Native.DismissStartMenuIfOpen();
@@ -4394,11 +4467,7 @@ namespace HomeDashboardPanel
                 {
                     if (_settingsWin != null)
                     {
-                        if (_settingsWin.WindowState == WindowState.Minimized)
-                            _settingsWin.WindowState = WindowState.Normal;
-                        var existingHwnd = new WindowInteropHelper(_settingsWin).Handle;
-                        if (existingHwnd != IntPtr.Zero) Native.ForceForegroundWindow(existingHwnd);
-                        _settingsWin.Activate();
+                        EnsureWindowForeground(_settingsWin);
                         return;
                     }
                 }
@@ -4465,26 +4534,10 @@ namespace HomeDashboardPanel
                     }
                 );
                 _settingsWin.Closed += (s, e) => { _settingsWin = null; };
-                _settingsWin.Show();
-                var hwnd = new WindowInteropHelper(_settingsWin).Handle;
-                if (hwnd != IntPtr.Zero) Native.ForceForegroundWindow(hwnd);
-                _settingsWin.Activate();
+                EnsureWindowForeground(_settingsWin);
             };
 
-            if (dismissedStart)
-            {
-                var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
-                delay.Tick += (s, e) =>
-                {
-                    delay.Stop();
-                    showAndFocus();
-                };
-                delay.Start();
-            }
-            else
-            {
-                showAndFocus();
-            }
+            RunAfterStartDismissed(dismissedStart, showAndFocus);
         }
 
         private DashboardData LoadInitialPlaceholder()
@@ -6328,12 +6381,8 @@ namespace HomeDashboardPanel
                 {
                     if (_dashboardWin != null)
                     {
-                        if (_dashboardWin.WindowState == WindowState.Minimized)
-                            _dashboardWin.WindowState = WindowState.Normal;
                         _dashboardWin.UpdateConfigAndTheme(_config, _activeThemeId);
-                        var existingHwnd = new WindowInteropHelper(_dashboardWin).Handle;
-                        if (existingHwnd != IntPtr.Zero) Native.ForceForegroundWindow(existingHwnd);
-                        _dashboardWin.Activate();
+                        EnsureWindowForeground(_dashboardWin);
                         return;
                     }
                 }
@@ -6341,26 +6390,10 @@ namespace HomeDashboardPanel
 
                 _dashboardWin = new DashboardWindow(_config, _activeThemeId, () => OpenSettings());
                 _dashboardWin.Closed += (s, e) => { _dashboardWin = null; };
-                _dashboardWin.Show();
-                var hwnd = new WindowInteropHelper(_dashboardWin).Handle;
-                if (hwnd != IntPtr.Zero) Native.ForceForegroundWindow(hwnd);
-                _dashboardWin.Activate();
+                EnsureWindowForeground(_dashboardWin);
             };
 
-            if (dismissedStart)
-            {
-                var delay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
-                delay.Tick += (s, e) =>
-                {
-                    delay.Stop();
-                    showAndFocus();
-                };
-                delay.Start();
-            }
-            else
-            {
-                showAndFocus();
-            }
+            RunAfterStartDismissed(dismissedStart, showAndFocus);
         }
     }
 
