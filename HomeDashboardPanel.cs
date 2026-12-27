@@ -499,7 +499,8 @@ namespace HomeDashboardPanel
             string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hsp_lsw_" + Guid.NewGuid().ToString("N") + ".ps1");
             try
             {
-                File.WriteAllText(tmp, script, new UTF8Encoding(false));
+                string wrapped = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\r\n" + script;
+                File.WriteAllText(tmp, wrapped, new UTF8Encoding(false));
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
@@ -508,6 +509,8 @@ namespace HomeDashboardPanel
                     CreateNoWindow = true,
                     RedirectStandardError = true,
                     RedirectStandardOutput = true,
+                    StandardErrorEncoding = Encoding.UTF8,
+                    StandardOutputEncoding = Encoding.UTF8,
                     WindowStyle = ProcessWindowStyle.Hidden
                 };
                 using (var proc = Process.Start(psi))
@@ -566,7 +569,7 @@ namespace HomeDashboardPanel
 
             string installDir = GetInstallDir();
             string parentDir = System.IO.Path.GetDirectoryName(installDir);
-            string zipTmp = System.IO.Path.Combine(parentDir, ZipAssetFileName + ".tmp");
+            string zipTmp = System.IO.Path.Combine(parentDir, "_LockScreenWidget_download.zip");
             try { if (File.Exists(zipTmp)) File.Delete(zipTmp); } catch { }
 
             try

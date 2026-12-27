@@ -46,7 +46,7 @@ if (-not [string]::IsNullOrWhiteSpace($Version)) {
     $cleanVer = $Version.Trim().TrimStart('v', 'V')
     $parts = $cleanVer.Split('.')
     $appxVer = if ($parts.Count -eq 3) { "$cleanVer.0" } elseif ($parts.Count -eq 2) { "$cleanVer.0.0" } else { $cleanVer }
-    $manifestText = $manifestText -replace 'Version="[^"]+"', "Version=`"$appxVer`""
+    $manifestText = [regex]::Replace($manifestText, '(<Identity\b[^>]*\bVersion=")[^"]+(")', "`${1}$appxVer`${2}")
 }
 [System.IO.File]::WriteAllText((Join-Path $targetDir "AppxManifest.xml"), $manifestText, (New-Object System.Text.UTF8Encoding($false)))
 
