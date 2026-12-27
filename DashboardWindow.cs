@@ -33,8 +33,9 @@ namespace HomeDashboardPanel
         private int _statsDailyYear = 0;
         private bool _statsDailyOnlyIssues = false;
         private string _selectedDailyDate = null;
-        private string _clientsFilter = "all";  // all | 5 | 24
-        private string _logFilter = "all";      // all | errors | scenarios
+        private string _clientsFilter = "all";     // all | 5 | 24 | lan
+        private string _clientsNodeFilter = "all"; // all | router | mesh1 | mesh2
+        private string _logFilter = "all";         // all | errors | scenarios
         private bool _logsAutoRefresh = true;
         private bool _logsCleared = false;
 
@@ -258,8 +259,16 @@ namespace HomeDashboardPanel
                 BorderThickness = new Thickness(0, 0, 0, 1)
             };
             var tabStack = new StackPanel { Orientation = Orientation.Horizontal };
-            int clientCnt = _statusData != null ? JInt(_statusData, "router_clients", -1) : -1;
-            string clientsTabTitle = clientCnt >= 0 ? ("Wi-Fi клиенты (" + clientCnt + ")") : "Wi-Fi клиенты";
+            int clientCnt = -1;
+            if (_statusData != null)
+            {
+                int rc = JInt(_statusData, "router_clients", 0);
+                int m1c = JInt(_statusData, "mesh1_clients", 0);
+                int m2c = JInt(_statusData, "mesh2_clients", 0);
+                clientCnt = rc + m1c + m2c;
+            }
+            if (_clientsList != null && _clientsList.Count > 0) clientCnt = _clientsList.Count;
+            string clientsTabTitle = clientCnt >= 0 ? ("Устройства (" + clientCnt + ")") : "Устройства";
 
             tabStack.Children.Add(MakeTabPill("overview", "\uE80F", "Обзор"));
             tabStack.Children.Add(MakeTabPill("stats", "\uE9D9", "Статистика"));
@@ -368,7 +377,7 @@ namespace HomeDashboardPanel
             b.MouseEnter += (s, e) => b.Background = hoverBg;
             b.MouseLeave += (s, e) => b.Background = normalBg;
             b.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
-            b.MouseLeftButtonUp += (s, e) => { e.Handled = true; SwitchTab(tabId); };
+            b.MouseLeftButtonUp += (s, e) => { e.Handled = true; if (tabId == "clients") _clientsNodeFilter = "all"; SwitchTab(tabId); };
 
             var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             sp.Children.Add(new TextBlock
@@ -655,7 +664,7 @@ namespace HomeDashboardPanel
                     _clientsLoading = false;
                     if (string.IsNullOrEmpty(err)) { _clientsList = list; _lastError = ""; }
                     else _lastError = err;
-                    if (_activeTab == "clients") RenderActiveTab();
+                    if (_activeTab == "clients") BuildShell();
                 }));
             });
         }
@@ -977,17 +986,17 @@ namespace HomeDashboardPanel
             string rw = JStr(d, "router_wifi", "offline");
             int c24 = JInt(d, "router_clients_24", 0);
             int c5 = JInt(d, "router_clients_5", 0);
-            var w2 = MakeMiniWifiCard(_routerWifiName, rw == "online" ? "ВКЛ" : "ВЫКЛ", rw == "online" ? (c24 + "/" + c5 + " кл. ↗") : "", rw == "online" ? t.SemGreen : t.SemRed, () => SwitchTab("clients"));
+            var w2 = MakeMiniWifiCard(_routerWifiName, rw == "online" ? "ВКЛ" : "ВЫКЛ", rw == "online" ? (c24 + "/" + c5 + " кл. ↗") : "", rw == "online" ? t.SemGreen : t.SemRed, () => { _clientsNodeFilter = "router"; SwitchTab("clients"); });
             Grid.SetColumn(w2, 2); wifiGrid.Children.Add(w2);
 
             string m1 = JStr(d, "mesh1", "unknown");
             int m1c = JInt(d, "mesh1_clients", 0);
-            var w3 = MakeMiniWifiCard(_mesh1Name, m1 == "online" ? "ВКЛ" : (m1 == "offline" ? "ВЫКЛ" : "Н/Д"), m1 == "online" ? (m1c + " кл.") : "", m1 == "online" ? t.SemGreen : (m1 == "offline" ? t.SemRed : t.SemAmber), null);
+            var w3 = MakeMiniWifiCard(_mesh1Name, m1 == "online" ? "ВКЛ" : (m1 == "offline" ? "ВЫКЛ" : "Н/Д"), m1 == "online" ? (m1c + " кл. ↗") : "", m1 == "online" ? t.SemGreen : (m1 == "offline" ? t.SemRed : t.SemAmber), () => { _clientsNodeFilter = "mesh1"; SwitchTab("clients"); });
             Grid.SetColumn(w3, 4); wifiGrid.Children.Add(w3);
 
             string m2 = JStr(d, "mesh2", "unknown");
             int m2c = JInt(d, "mesh2_clients", 0);
-            var w4 = MakeMiniWifiCard(_mesh2Name, m2 == "online" ? "ВКЛ" : (m2 == "offline" ? "ВЫКЛ" : "Н/Д"), m2 == "online" ? (m2c + " кл.") : "", m2 == "online" ? t.SemGreen : (m2 == "offline" ? t.SemRed : t.SemAmber), null);
+            var w4 = MakeMiniWifiCard(_mesh2Name, m2 == "online" ? "ВКЛ" : (m2 == "offline" ? "ВЫКЛ" : "Н/Д"), m2 == "online" ? (m2c + " кл. ↗") : "", m2 == "online" ? t.SemGreen : (m2 == "offline" ? t.SemRed : t.SemAmber), () => { _clientsNodeFilter = "mesh2"; SwitchTab("clients"); });
             Grid.SetColumn(w4, 6); wifiGrid.Children.Add(w4);
 
             stack.Children.Add(wifiGrid);
@@ -1530,32 +1539,61 @@ namespace HomeDashboardPanel
                 return stack;
             }
             var all = _clientsList ?? new List<Dictionary<string, object>>();
-            int cnt24 = 0, cnt5 = 0;
+            int cntRouter = 0, cntMesh1 = 0, cntMesh2 = 0;
             foreach (var c in all)
             {
+                string nk = JStr(c, "node_key", "router");
+                if (nk == "mesh1") cntMesh1++;
+                else if (nk == "mesh2") cntMesh2++;
+                else cntRouter++;
+            }
+
+            // Filter by node first to show accurate connection counts for active node selection
+            var byNode = new List<Dictionary<string, object>>();
+            int cnt24 = 0, cnt5 = 0, cntLan = 0;
+            foreach (var c in all)
+            {
+                string nk = JStr(c, "node_key", "router");
+                if (_clientsNodeFilter != "all" && nk != _clientsNodeFilter) continue;
+                byNode.Add(c);
+                string conn = JStr(c, "conn", "");
                 string band = JStr(c, "band", "");
-                if (band.IndexOf("5", StringComparison.Ordinal) >= 0) cnt5++;
+                if (conn == "lan" || band.Equals("LAN", StringComparison.OrdinalIgnoreCase)) cntLan++;
+                else if (band.IndexOf("5", StringComparison.Ordinal) >= 0) cnt5++;
                 else cnt24++;
             }
 
             var bar = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var chips = new StackPanel { Orientation = Orientation.Horizontal };
-            chips.Children.Add(MakeFilterChip("Все (" + all.Count + ")", _clientsFilter == "all", () => { _clientsFilter = "all"; RenderActiveTab(); }));
-            chips.Children.Add(MakeFilterChip("5 GHz (" + cnt5 + ")", _clientsFilter == "5", () => { _clientsFilter = "5"; RenderActiveTab(); }));
-            chips.Children.Add(MakeFilterChip("2.4 GHz (" + cnt24 + ")", _clientsFilter == "24", () => { _clientsFilter = "24"; RenderActiveTab(); }));
-            Grid.SetColumn(chips, 0);
-            bar.Children.Add(chips);
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var nodeChips = new WrapPanel { Orientation = Orientation.Horizontal };
+            nodeChips.Children.Add(MakeFilterChip("Все (" + all.Count + ")", _clientsNodeFilter == "all", () => { _clientsNodeFilter = "all"; RenderActiveTab(); }));
+            nodeChips.Children.Add(MakeFilterChip(_routerWifiName + " (" + cntRouter + ")", _clientsNodeFilter == "router", () => { _clientsNodeFilter = "router"; RenderActiveTab(); }));
+            nodeChips.Children.Add(MakeFilterChip(_mesh1Name + " (" + cntMesh1 + ")", _clientsNodeFilter == "mesh1", () => { _clientsNodeFilter = "mesh1"; RenderActiveTab(); }));
+            nodeChips.Children.Add(MakeFilterChip(_mesh2Name + " (" + cntMesh2 + ")", _clientsNodeFilter == "mesh2", () => { _clientsNodeFilter = "mesh2"; RenderActiveTab(); }));
+            Grid.SetColumn(nodeChips, 0);
+            bar.Children.Add(nodeChips);
+
+            var bandChips = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+            bandChips.Children.Add(MakeFilterChip("Все", _clientsFilter == "all", () => { _clientsFilter = "all"; RenderActiveTab(); }));
+            bandChips.Children.Add(MakeFilterChip("5G (" + cnt5 + ")", _clientsFilter == "5", () => { _clientsFilter = "5"; RenderActiveTab(); }));
+            bandChips.Children.Add(MakeFilterChip("2.4G (" + cnt24 + ")", _clientsFilter == "24", () => { _clientsFilter = "24"; RenderActiveTab(); }));
+            bandChips.Children.Add(MakeFilterChip("LAN (" + cntLan + ")", _clientsFilter == "lan", () => { _clientsFilter = "lan"; RenderActiveTab(); }));
+            Grid.SetColumn(bandChips, 1);
+            bar.Children.Add(bandChips);
             stack.Children.Add(bar);
 
             var filtered = new List<Dictionary<string, object>>();
-            foreach (var c in all)
+            foreach (var c in byNode)
             {
+                string conn = JStr(c, "conn", "");
                 string band = JStr(c, "band", "");
-                bool is5 = band.IndexOf("5", StringComparison.Ordinal) >= 0;
+                bool isLan = (conn == "lan" || band.Equals("LAN", StringComparison.OrdinalIgnoreCase));
+                bool is5 = !isLan && band.IndexOf("5", StringComparison.Ordinal) >= 0;
+                if (_clientsFilter == "lan" && !isLan) continue;
                 if (_clientsFilter == "5" && !is5) continue;
-                if (_clientsFilter == "24" && is5) continue;
+                if (_clientsFilter == "24" && (isLan || is5)) continue;
                 filtered.Add(c);
             }
 
@@ -1585,27 +1623,44 @@ namespace HomeDashboardPanel
                 string band = JStr(c, "band", "");
                 string sig = JStr(c, "signal", "");
                 string rate = JStr(c, "rate", "");
-                bool is5 = band.IndexOf("5", StringComparison.Ordinal) >= 0;
+                string conn = JStr(c, "conn", "");
+                string nodeKey = JStr(c, "node_key", "router");
+                string nodeName = JStr(c, "node_name", "");
+                if (string.IsNullOrEmpty(nodeName))
+                    nodeName = (nodeKey == "mesh1") ? _mesh1Name : ((nodeKey == "mesh2") ? _mesh2Name : _routerWifiName);
+                bool isLan = (conn == "lan" || band.Equals("LAN", StringComparison.OrdinalIgnoreCase));
+                bool is5 = !isLan && band.IndexOf("5", StringComparison.Ordinal) >= 0;
 
-                int sigNum = -100;
-                var m = Regex.Match(sig, @"-?\d+");
-                if (m.Success) int.TryParse(m.Value, out sigNum);
-                string sigCol = sigNum < -75 ? t.SemRed : (sigNum < -65 ? t.SemAmber : t.SemGreen);
+                string sigLabel;
+                string sigCol;
+                if (isLan)
+                {
+                    sigLabel = "Кабель";
+                    sigCol = t.SemGreen;
+                }
+                else
+                {
+                    int sigNum = -100;
+                    var m = Regex.Match(sig, @"-?\d+");
+                    if (m.Success) int.TryParse(m.Value, out sigNum);
+                    sigLabel = sig;
+                    sigCol = sigNum < -75 ? t.SemRed : (sigNum < -65 ? t.SemAmber : t.SemGreen);
+                }
 
                 var cs = new StackPanel();
                 var top = new Grid();
                 top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 top.Children.Add(new TextBlock { Text = host, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = B(t.FgMain), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = host });
-                var sigTb = new TextBlock { Text = sig, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = B(sigCol), Margin = new Thickness(8, 0, 0, 0) };
+                var sigTb = new TextBlock { Text = sigLabel, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = B(sigCol), Margin = new Thickness(8, 0, 0, 0) };
                 Grid.SetColumn(sigTb, 1); top.Children.Add(sigTb);
                 cs.Children.Add(top);
 
                 var mid = new Grid { Margin = new Thickness(0, 5, 0, 0) };
                 mid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 mid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                mid.Children.Add(new TextBlock { Text = ip, FontSize = 11.5, Foreground = B(t.FgSecondary), FontFamily = new FontFamily("Consolas, Segoe UI") });
-                var bandPill = MakeStatusPill(is5 ? "5 GHz" : "2.4 GHz", is5 ? t.AccentHex : t.FgMuted);
+                mid.Children.Add(new TextBlock { Text = ip + " · " + nodeName, FontSize = 11, Foreground = B(t.FgSecondary), TextTrimming = TextTrimming.CharacterEllipsis });
+                var bandPill = MakeStatusPill(isLan ? "LAN" : (is5 ? "5 GHz" : "2.4 GHz"), isLan ? t.SemGreen : (is5 ? t.AccentHex : t.FgMuted));
                 Grid.SetColumn(bandPill, 1); mid.Children.Add(bandPill);
                 cs.Children.Add(mid);
 
