@@ -872,12 +872,43 @@ namespace HomeDashboardPanel
             stack.Children.Add(netGrid);
 
             // 3. Power Station & Grid 220V (2x2 grid)
-            stack.Children.Add(MakeSectionLabel("ЭЛЕКТРОПИТАНИЕ И " + _stationName.ToUpperInvariant()));
             var pwr = JDict(d, "power");
             int serverTime = JInt(d, "server_time", 0);
             bool pwrOnline = pwr != null && JBool(pwr, "online", false);
             int pwrUpdatedAt = pwr != null ? JInt(pwr, "updated_at", 0) : 0;
             if (pwrOnline && serverTime > 0 && pwrUpdatedAt > 0 && (serverTime - pwrUpdatedAt) > 90) pwrOnline = false;
+
+            int pollMs = pwr != null ? JInt(pwr, "poll_ms", 0) : 0;
+            int pollFails = pwr != null ? JInt(pwr, "poll_fails", 0) : 0;
+            int pollIntervalS = pwr != null ? JInt(pwr, "poll_interval_s", 0) : 0;
+
+            var pwrHeader = new Grid { Margin = new Thickness(2, 2, 2, 7) };
+            pwrHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            pwrHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            pwrHeader.Children.Add(new TextBlock
+            {
+                Text = "ЭЛЕКТРОПИТАНИЕ И " + _stationName.ToUpperInvariant(),
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = B(t.FgMuted),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            if (pwrOnline && (pollMs > 0 || pollIntervalS > 0))
+            {
+                string mbTxt = "Modbus: " + (pollMs > 0 ? (pollMs + " мс") : "OK");
+                if (pollIntervalS > 0) mbTxt += " · опрос " + pollIntervalS + "с";
+                if (pollFails > 0) mbTxt += " · сбоев " + pollFails;
+                var mbTb = new TextBlock
+                {
+                    Text = mbTxt,
+                    FontSize = 10.5,
+                    Foreground = B(pollFails > 0 ? t.SemAmber : t.FgMuted),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(mbTb, 1);
+                pwrHeader.Children.Add(mbTb);
+            }
+            stack.Children.Add(pwrHeader);
 
             if (!pwrOnline)
             {
@@ -912,20 +943,29 @@ namespace HomeDashboardPanel
                 double acA = JDbl(pwr, "ac_a", 0);
                 double acKwh = JDbl(pwr, "ac_kwh", 0);
                 int pvW = JInt(pwr, "pv_w", 0);
+                bool hasBatTemp = pwr.ContainsKey("bat_temp_c") && pwr["bat_temp_c"] != null;
+                int batTempC = hasBatTemp ? JInt(pwr, "bat_temp_c", 0) : 0;
+                int batCycles = JInt(pwr, "bat_cycles", 0);
 
                 string socColor = soc <= 20 ? t.SemRed : (soc <= 45 ? t.SemAmber : t.SemGreen);
                 string batLabel = batStatus == 1 ? "ЗАРЯДКА" : (batStatus == 2 ? "РАЗРЯДКА" : "ОЖИДАНИЕ");
                 string batBadgeCol = batStatus == 1 ? t.SemGreen : (batStatus == 2 ? (soc <= 20 ? t.SemRed : t.SemAmber) : t.SemGreen);
                 string estStr = estMin > 0 ? (batStatus == 1 ? ("до 100%: " + FormatEstMin(estMin)) : FormatEstMin(estMin)) : "";
 
+                string batSub = soh > 0 ? ("Здоровье (SoH): " + soh + "%") : "Состояние батареи";
+                if (batCycles > 0)
+                    batSub = soh > 0 ? (batSub + " · " + batCycles + " цикл.") : ("Циклов: " + batCycles);
+                string batBottom = string.Format(CultureInfo.InvariantCulture, "{0:0.00} В · {1:0.0} А", batV, batA);
+                if (hasBatTemp) batBottom += " · " + batTempC + " °C";
+
                 // Card A: Battery
                 var cBat = MakeMetricCard(
                     "Аккумулятор · " + _stationName,
-                    soh > 0 ? ("Здоровье (SoH): " + soh + "%") : "Состояние батареи",
+                    batSub,
                     batLabel, batBadgeCol,
                     soc + "%", socColor,
                     batW + " Вт" + (string.IsNullOrEmpty(estStr) ? "" : (" · " + estStr)),
-                    string.Format(CultureInfo.InvariantCulture, "{0:0.00} В · {1:0.0} А", batV, batA),
+                    batBottom,
                     soc / 100.0, socColor);
                 Grid.SetRow(cBat, 0); Grid.SetColumn(cBat, 0); pwrGrid.Children.Add(cBat);
 
@@ -966,7 +1006,7 @@ namespace HomeDashboardPanel
                 }
                 var cPv = MakeMetricCard(
                     "Солнце (PV)",
-                    "Режим опроса: только чтение",
+                    "Солнечный вход (MPPT)",
                     pvW > 0 ? "АКТИВЕН" : "НЕТ",
                     pvW > 0 ? t.SemGreen : t.FgMuted,
                     pvW + " Вт", t.FgMain,
