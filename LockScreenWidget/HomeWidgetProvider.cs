@@ -17,6 +17,8 @@ namespace HomeStartPanelWidget
         public string Id;
         public WidgetSize Size;
         public bool IsActive;
+        public string SentTemplateKey = "";
+        public string LastDataJson = "";
     }
 
     internal sealed class WidgetTelemetry
@@ -42,6 +44,7 @@ namespace HomeStartPanelWidget
     [Guid("6F8A4D2E-9C1B-4E7A-8B3D-5A2F1C9E4B70")]
     public sealed class HomeWidgetProvider : IWidgetProvider
     {
+        private const string TemplateVersion = "v3";
         private static readonly ConcurrentDictionary<string, TrackedWidget> _widgets = new ConcurrentDictionary<string, TrackedWidget>();
         private static readonly HttpClient _http = CreateHttpClient();
         private static Timer _refreshTimer;
@@ -70,7 +73,8 @@ namespace HomeStartPanelWidget
                         {
                             Id = ctx.Id,
                             Size = ctx.Size,
-                            IsActive = ctx.IsActive
+                            IsActive = ctx.IsActive,
+                            SentTemplateKey = info.CustomState ?? ""
                         };
                     }
                     Program.Log("Recovered widgets: " + _widgets.Count);
@@ -162,12 +166,15 @@ namespace HomeStartPanelWidget
         public void Activate(WidgetContext widgetContext)
         {
             Program.Log("Activate id=" + widgetContext.Id + " size=" + widgetContext.Size);
-            _widgets[widgetContext.Id] = new TrackedWidget
-            {
-                Id = widgetContext.Id,
-                Size = widgetContext.Size,
-                IsActive = true
-            };
+            _widgets.AddOrUpdate(
+                widgetContext.Id,
+                id => new TrackedWidget { Id = id, Size = widgetContext.Size, IsActive = true },
+                (id, existing) =>
+                {
+                    existing.Size = widgetContext.Size;
+                    existing.IsActive = true;
+                    return existing;
+                });
             EnsureTimer();
             TriggerRefreshAll();
         }
@@ -357,8 +364,6 @@ namespace HomeStartPanelWidget
         {
             try
             {
-                string template = (w.Size == WidgetSize.Small) ? SmallTemplateJson : MediumTemplateJson;
-
                 string gridVal = d.Ok ? (d.GridOn ? (d.GridV + " В") : "Нет 220В") : "—";
                 string gridLbl = d.Ok ? (d.GridOn ? "Сеть 220В" : "От АКБ") : "Нет связи";
                 string gridCol = d.Ok ? (d.GridOn ? "Default" : "Attention") : "Warning";
@@ -413,12 +418,27 @@ namespace HomeStartPanelWidget
                     { "updatedAt", d.UpdatedAt }
                 };
 
+                string templateKey = TemplateVersion + ":" + w.Size;
+                string dataJson = JsonSerializer.Serialize(payload);
+
+                bool needTemplate = !string.Equals(w.SentTemplateKey, templateKey, StringComparison.Ordinal);
+                bool dataChanged = !string.Equals(w.LastDataJson, dataJson, StringComparison.Ordinal);
+
+                if (!needTemplate && !dataChanged)
+                    return;
+
                 var opts = new WidgetUpdateRequestOptions(w.Id)
                 {
-                    Template = template,
-                    Data = JsonSerializer.Serialize(payload)
+                    Data = dataJson
                 };
+                if (needTemplate)
+                {
+                    opts.Template = (w.Size == WidgetSize.Small) ? SmallTemplateJson : MediumTemplateJson;
+                    opts.CustomState = templateKey;
+                }
                 WidgetManager.GetDefault().UpdateWidget(opts);
+                w.SentTemplateKey = templateKey;
+                w.LastDataJson = dataJson;
             }
             catch (Exception ex)
             {
@@ -438,29 +458,29 @@ namespace HomeStartPanelWidget
       ""columns"": [
         {
           ""type"": ""Column"",
-          ""width"": ""stretch"",
+          ""width"": 1,
           ""verticalContentAlignment"": ""Center"",
           ""items"": [
-            { ""type"": ""TextBlock"", ""text"": ""${gridValue}"", ""size"": ""Large"", ""weight"": ""Bolder"", ""color"": ""${gridColor}"", ""maxLines"": 1, ""spacing"": ""None"" },
-            { ""type"": ""TextBlock"", ""text"": ""${gridTitle}"", ""size"": ""Small"", ""isSubtle"": true, ""maxLines"": 1, ""spacing"": ""None"" }
+            { ""type"": ""TextBlock"", ""text"": ""${gridValue}"", ""size"": ""Medium"", ""weight"": ""Bolder"", ""color"": ""${gridColor}"", ""wrap"": false, ""maxLines"": 1, ""spacing"": ""None"" },
+            { ""type"": ""TextBlock"", ""text"": ""${gridTitle}"", ""size"": ""Small"", ""isSubtle"": true, ""wrap"": false, ""maxLines"": 1, ""spacing"": ""None"" }
           ]
         },
         {
           ""type"": ""Column"",
-          ""width"": ""stretch"",
+          ""width"": 1,
           ""verticalContentAlignment"": ""Center"",
           ""items"": [
-            { ""type"": ""TextBlock"", ""text"": ""${batValue}"", ""size"": ""Large"", ""weight"": ""Bolder"", ""color"": ""${batColor}"", ""horizontalAlignment"": ""Center"", ""maxLines"": 1, ""spacing"": ""None"" },
-            { ""type"": ""TextBlock"", ""text"": ""${batLabel}"", ""size"": ""Small"", ""isSubtle"": true, ""horizontalAlignment"": ""Center"", ""maxLines"": 1, ""spacing"": ""None"" }
+            { ""type"": ""TextBlock"", ""text"": ""${batValue}"", ""size"": ""Medium"", ""weight"": ""Bolder"", ""color"": ""${batColor}"", ""horizontalAlignment"": ""Center"", ""wrap"": false, ""maxLines"": 1, ""spacing"": ""None"" },
+            { ""type"": ""TextBlock"", ""text"": ""${batLabel}"", ""size"": ""Small"", ""isSubtle"": true, ""horizontalAlignment"": ""Center"", ""wrap"": false, ""maxLines"": 1, ""spacing"": ""None"" }
           ]
         },
         {
           ""type"": ""Column"",
-          ""width"": ""stretch"",
+          ""width"": 1,
           ""verticalContentAlignment"": ""Center"",
           ""items"": [
-            { ""type"": ""TextBlock"", ""text"": ""${netName}"", ""size"": ""Large"", ""weight"": ""Bolder"", ""color"": ""${netColor}"", ""horizontalAlignment"": ""Right"", ""maxLines"": 1, ""spacing"": ""None"" },
-            { ""type"": ""TextBlock"", ""text"": ""${netLabel}"", ""size"": ""Small"", ""isSubtle"": true, ""horizontalAlignment"": ""Right"", ""maxLines"": 1, ""spacing"": ""None"" }
+            { ""type"": ""TextBlock"", ""text"": ""${netName}"", ""size"": ""Medium"", ""weight"": ""Bolder"", ""color"": ""${netColor}"", ""horizontalAlignment"": ""Right"", ""wrap"": false, ""maxLines"": 1, ""spacing"": ""None"" },
+            { ""type"": ""TextBlock"", ""text"": ""${netLabel}"", ""size"": ""Small"", ""isSubtle"": true, ""horizontalAlignment"": ""Right"", ""wrap"": false, ""maxLines"": 1, ""spacing"": ""None"" }
           ]
         }
       ]
@@ -471,6 +491,7 @@ namespace HomeStartPanelWidget
       ""size"": ""Small"",
       ""isSubtle"": true,
       ""horizontalAlignment"": ""Center"",
+      ""wrap"": false,
       ""spacing"": ""Medium"",
       ""maxLines"": 1
     }
