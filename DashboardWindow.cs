@@ -1248,9 +1248,9 @@ namespace HomeDashboardPanel
             grid2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             // Left: Power 220V stats
-            string upCol = up >= 95 ? t.SemGreen : (up >= 75 ? t.SemAmber : t.SemRed);
+            string upCol = GetGridUptimeColor(up, outages, t.IsLight);
             var pSp = new StackPanel();
-            pSp.Children.Add(MakeCardHeaderRow("Электропитание 220В", "Аптайм сети за период", outages == 0 ? "СТАБИЛЬНО" : (outages + " ОТКЛ."), outages == 0 ? t.SemGreen : (up >= 80 ? t.SemAmber : t.SemRed)));
+            pSp.Children.Add(MakeCardHeaderRow("Электропитание 220В", "Аптайм сети за период", outages == 0 ? "СТАБИЛЬНО" : (outages + " ОТКЛ."), upCol));
             var pMid = new Grid { Margin = new Thickness(0, 8, 0, 0) };
             pMid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             pMid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1411,6 +1411,39 @@ namespace HomeDashboardPanel
             nav.Children.Add(ySp); nav.Children.Add(fSp);
             root.Children.Add(nav);
 
+            // Compact 6-level color legend for 220V uptime
+            var legSp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 0, 0, 10) };
+            var legItems = new[]
+            {
+                new Tuple<string, string>("100%", GetGridUptimeColor(100, 0, t.IsLight)),
+                new Tuple<string, string>("95–99%", GetGridUptimeColor(97, 1, t.IsLight)),
+                new Tuple<string, string>("85–94%", GetGridUptimeColor(90, 1, t.IsLight)),
+                new Tuple<string, string>("70–84%", GetGridUptimeColor(78, 1, t.IsLight)),
+                new Tuple<string, string>("50–69%", GetGridUptimeColor(60, 1, t.IsLight)),
+                new Tuple<string, string>("<50%", GetGridUptimeColor(30, 1, t.IsLight))
+            };
+            foreach (var li in legItems)
+            {
+                legSp.Children.Add(new Border
+                {
+                    Width = 9,
+                    Height = 9,
+                    CornerRadius = new CornerRadius(2),
+                    Background = B(li.Item2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 4, 0)
+                });
+                legSp.Children.Add(new TextBlock
+                {
+                    Text = li.Item1,
+                    FontSize = 10.5,
+                    Foreground = B(t.FgMuted),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 10, 0)
+                });
+            }
+            root.Children.Add(legSp);
+
             // 4x3 Month Grid
             var calGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
             for (int c = 0; c < 4; c++)
@@ -1458,7 +1491,7 @@ namespace HomeDashboardPanel
                         bool hasIssue = outs > 0 || flv > 0 || gp < 99.9 || ip1 < 99.0 || netOff > 0;
                         if (!_statsDailyOnlyIssues || hasIssue)
                         {
-                            fillHex = (gp < 90 || netOff > 0) ? t.SemRed : (hasIssue ? t.SemAmber : t.SemGreen);
+                            fillHex = GetGridUptimeColor(gp, outs, t.IsLight);
                             clickable = true;
                         }
                         tip += string.Format(CultureInfo.InvariantCulture, " · 220В: {0:0.0}%", gp)
@@ -2020,6 +2053,16 @@ namespace HomeDashboardPanel
                 sp.Children.Add(new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.Medium, Foreground = fg, VerticalAlignment = VerticalAlignment.Center });
             b.Child = sp;
             return b;
+        }
+
+        internal static string GetGridUptimeColor(double pct, int outages, bool isLight)
+        {
+            if (pct >= 99.95 && outages <= 0) return isLight ? "#15803D" : "#34D399";
+            if (pct >= 95.0) return isLight ? "#65A30D" : "#A3E635";
+            if (pct >= 85.0) return isLight ? "#CA8A04" : "#FACC15";
+            if (pct >= 70.0) return isLight ? "#EA580C" : "#FB923C";
+            if (pct >= 50.0) return isLight ? "#DC2626" : "#F87171";
+            return isLight ? "#B91C1C" : "#EF4444";
         }
 
         // ============================================================

@@ -5366,7 +5366,7 @@ namespace HomeDashboardPanel
             if (d.HasTodayStats)
             {
                 _lblStatUptime.Text = d.TodayUptimePct.ToString("0.#") + "%";
-                string upCol = d.TodayUptimePct >= 95.0 ? t.SemGreen : (d.TodayUptimePct >= 70.0 ? t.SemAmber : t.SemRed);
+                string upCol = DashboardWindow.GetGridUptimeColor(d.TodayUptimePct, d.TodayOutages, t.IsLight);
                 _lblStatUptime.Foreground = BrushFromHex(upCol);
 
                 if (d.TodayOutages > 0)
