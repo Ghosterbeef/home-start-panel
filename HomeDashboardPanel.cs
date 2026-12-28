@@ -657,6 +657,7 @@ namespace HomeDashboardPanel
         public bool NotifyEnabled = true;
         public bool NotifyGrid = true;
         public bool NotifyBattery = true;
+        public bool NotifyStationStuck = true;
         public bool NotifyInternet = true;
         public bool NotifyUpdates = true;
 
@@ -751,6 +752,9 @@ namespace HomeDashboardPanel
         public string GridSubtitle = "";
         public int Soc = 0;
         public bool BatCharging = false;
+        public bool PowerStuck = false;
+        public int GridW = 0;
+        public int InvW = 0;
         public string PowerSubtitle = "";
         public string ActiveIspKey = "";
         public string WanName = "-";
@@ -1724,6 +1728,7 @@ namespace HomeDashboardPanel
         private bool _notifyEnabled;
         private bool _notifyGrid;
         private bool _notifyBattery;
+        private bool _notifyStationStuck;
         private bool _notifyInternet;
         private bool _notifyUpdates;
         private bool _saved = false;
@@ -1769,6 +1774,7 @@ namespace HomeDashboardPanel
             _notifyEnabled = _baseConfig.NotifyEnabled;
             _notifyGrid = _baseConfig.NotifyGrid;
             _notifyBattery = _baseConfig.NotifyBattery;
+            _notifyStationStuck = _baseConfig.NotifyStationStuck;
             _notifyInternet = _baseConfig.NotifyInternet;
             _notifyUpdates = _baseConfig.NotifyUpdates;
             _theme = ThemeManager.Resolve(_selectedThemeId, false);
@@ -2216,6 +2222,7 @@ namespace HomeDashboardPanel
                 });
                 notifyContent.Children.Add(MakeSubToggleRow("\uE945", "Сеть 220В", "Отключение и восстановление питания", _notifyGrid, val => { _notifyGrid = val; }, fgMain, fgMuted));
                 notifyContent.Children.Add(MakeSubToggleRow("\uE83F", "Низкий заряд АКБ", "При разряде ниже 20% и 10%", _notifyBattery, val => { _notifyBattery = val; }, fgMain, fgMuted));
+                notifyContent.Children.Add(MakeSubToggleRow("\uE7BA", "Зависание станции", "Фантомная нагрузка в Standby без заряда", _notifyStationStuck, val => { _notifyStationStuck = val; }, fgMain, fgMuted));
                 notifyContent.Children.Add(MakeSubToggleRow("\uE774", "Канал интернета", "Смена провайдера или переход на LTE", _notifyInternet, val => { _notifyInternet = val; }, fgMain, fgMuted));
                 notifyContent.Children.Add(MakeSubToggleRow("\uE895", "Обновления виджета", "Выход новой версии на GitHub", _notifyUpdates, val => { _notifyUpdates = val; }, fgMain, fgMuted));
             }
@@ -3068,6 +3075,7 @@ namespace HomeDashboardPanel
                 NotifyEnabled = _notifyEnabled,
                 NotifyGrid = _notifyGrid,
                 NotifyBattery = _notifyBattery,
+                NotifyStationStuck = _notifyStationStuck,
                 NotifyInternet = _notifyInternet,
                 NotifyUpdates = _notifyUpdates,
                 HomeName = _baseConfig.HomeName,
@@ -3458,10 +3466,12 @@ namespace HomeDashboardPanel
         // Windows notification state tracking (no alerts on initial poll)
         private bool _notifyBaselineReady = false;
         private bool _prevGridOn = true;
+        private bool _prevPowerStuck = false;
         private string _prevNetKey = "";
         private int _lowBatAlertLevel = 0;
         private DateTime _lastGridNotifyUtc = DateTime.MinValue;
         private DateTime _lastNetNotifyUtc = DateTime.MinValue;
+        private DateTime _lastStuckNotifyUtc = DateTime.MinValue;
         private string _notifiedUpdateVersion = "";
         private string _lastNotifyAction = "dashboard";
 
@@ -4352,6 +4362,7 @@ namespace HomeDashboardPanel
                     cfg.NotifyEnabled = JBool(dict, "notify_enabled", true);
                     cfg.NotifyGrid = JBool(dict, "notify_grid", true);
                     cfg.NotifyBattery = JBool(dict, "notify_battery", true);
+                    cfg.NotifyStationStuck = JBool(dict, "notify_station_stuck", true);
                     cfg.NotifyInternet = JBool(dict, "notify_internet", true);
                     cfg.NotifyUpdates = JBool(dict, "notify_updates", true);
                     string hn = JStr(dict, "home_name", "").Trim();
@@ -4387,6 +4398,7 @@ namespace HomeDashboardPanel
                     { "notify_enabled", cfg.NotifyEnabled },
                     { "notify_grid", cfg.NotifyGrid },
                     { "notify_battery", cfg.NotifyBattery },
+                    { "notify_station_stuck", cfg.NotifyStationStuck },
                     { "notify_internet", cfg.NotifyInternet },
                     { "notify_updates", cfg.NotifyUpdates },
                     { "home_name", cfg.HomeName ?? "Умный дом" },
@@ -4917,6 +4929,9 @@ namespace HomeDashboardPanel
             int batW = JInt(pw, "bat_w", 0);
             int batStatus = JInt(pw, "bat_status", 0);
             int acOutW = JInt(pw, "ac_out_w", 0);
+            int gridW = JInt(pw, "grid_w", 0);
+            int invW = JInt(pw, "inv_w", 0);
+            bool pwrStuck = JBool(pw, "stuck", false);
             int estMin = JInt(pw, "est_min", 0);
             bool gridOn = JBool(pw, "grid_present", true);
             double gridV = JDbl(pw, "grid_v", 0.0);
@@ -4924,6 +4939,9 @@ namespace HomeDashboardPanel
 
             d.GridOn = gridOn;
             d.GridV = (int)Math.Round(gridV);
+            d.GridW = gridW;
+            d.InvW = invW;
+            d.PowerStuck = d.PowerOnline && pwrStuck;
             d.Soc = Math.Max(0, Math.Min(100, soc));
 
             bool hasStats = JBool(st, "has_data", false);
@@ -4964,6 +4982,11 @@ namespace HomeDashboardPanel
                     d.BatCharging = true;
                     d.PowerSubtitle = string.Format("↑ {0} Вт", batW);
                     if (!string.IsNullOrEmpty(estStr)) d.PowerSubtitle += " · ~" + estStr;
+                }
+                else if (d.PowerStuck)
+                {
+                    d.BatCharging = false;
+                    d.PowerSubtitle = string.Format("⚠ Зависание Standby · {0} Вт", gridW);
                 }
                 else if (d.Soc >= 99)
                 {
@@ -5486,6 +5509,7 @@ namespace HomeDashboardPanel
             if (!_notifyBaselineReady)
             {
                 _prevGridOn = fresh.GridOn;
+                _prevPowerStuck = fresh.PowerOnline && fresh.PowerStuck;
                 _prevNetKey = curNetKey;
                 if (fresh.PowerOnline && !fresh.GridOn)
                     _lowBatAlertLevel = (fresh.Soc <= 10) ? 2 : ((fresh.Soc <= 20) ? 1 : 0);
@@ -5555,7 +5579,35 @@ namespace HomeDashboardPanel
                 }
             }
 
-            // 3. Internet channel switch / outage
+            // 3. Station stuck-in-Standby anomaly detection (from router daemon)
+            if (fresh.PowerOnline && fresh.PowerStuck != _prevPowerStuck)
+            {
+                _prevPowerStuck = fresh.PowerStuck;
+                if (_config != null && _config.NotifyEnabled && _config.NotifyStationStuck &&
+                    (now - _lastStuckNotifyUtc).TotalSeconds >= 15)
+                {
+                    _lastStuckNotifyUtc = now;
+                    if (fresh.PowerStuck)
+                    {
+                        ShowWindowsNotification(
+                            fresh.StationName + " — Зависание в Standby",
+                            string.Format("Заряд {0}% · Вход {1} Вт (инв. {2} Вт), заряда нет. Переключите режим в приложении.",
+                                fresh.Soc, fresh.GridW, fresh.InvW),
+                            System.Windows.Forms.ToolTipIcon.Warning,
+                            "dashboard");
+                    }
+                    else
+                    {
+                        ShowWindowsNotification(
+                            fresh.StationName + " — Выход из зависания",
+                            string.Format("Заряд: {0}% · нормальная работа восстановлена", fresh.Soc),
+                            System.Windows.Forms.ToolTipIcon.Info,
+                            "dashboard");
+                    }
+                }
+            }
+
+            // 4. Internet channel switch / outage
             if (!string.IsNullOrEmpty(curNetKey) && !string.Equals(curNetKey, _prevNetKey, StringComparison.OrdinalIgnoreCase))
             {
                 string prevLabel = _prevNetKey;

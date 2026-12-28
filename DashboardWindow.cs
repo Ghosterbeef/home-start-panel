@@ -876,7 +876,7 @@ namespace HomeDashboardPanel
             int serverTime = JInt(d, "server_time", 0);
             bool pwrOnline = pwr != null && JBool(pwr, "online", false);
             int pwrUpdatedAt = pwr != null ? JInt(pwr, "updated_at", 0) : 0;
-            if (pwrOnline && serverTime > 0 && pwrUpdatedAt > 0 && (serverTime - pwrUpdatedAt) > 90) pwrOnline = false;
+            if (pwrOnline && serverTime > 0 && pwrUpdatedAt > 0 && (serverTime - pwrUpdatedAt) > 150) pwrOnline = false;
 
             int pollMs = pwr != null ? JInt(pwr, "poll_ms", 0) : 0;
             int pollFails = pwr != null ? JInt(pwr, "poll_fails", 0) : 0;
@@ -947,9 +947,10 @@ namespace HomeDashboardPanel
                 int batTempC = hasBatTemp ? JInt(pwr, "bat_temp_c", 0) : 0;
                 int batCycles = JInt(pwr, "bat_cycles", 0);
 
+                bool pwrStuck = JBool(pwr, "stuck", false);
                 string socColor = soc <= 20 ? t.SemRed : (soc <= 45 ? t.SemAmber : t.SemGreen);
-                string batLabel = batStatus == 1 ? "ЗАРЯДКА" : (batStatus == 2 ? "РАЗРЯДКА" : "ОЖИДАНИЕ");
-                string batBadgeCol = batStatus == 1 ? t.SemGreen : (batStatus == 2 ? (soc <= 20 ? t.SemRed : t.SemAmber) : t.SemGreen);
+                string batLabel = pwrStuck ? "ЗАВИСАНИЕ" : (batStatus == 1 ? "ЗАРЯДКА" : (batStatus == 2 ? "РАЗРЯДКА" : "ОЖИДАНИЕ"));
+                string batBadgeCol = pwrStuck ? t.SemRed : (batStatus == 1 ? t.SemGreen : (batStatus == 2 ? (soc <= 20 ? t.SemRed : t.SemAmber) : t.SemGreen));
                 string estStr = estMin > 0 ? (batStatus == 1 ? ("до 100%: " + FormatEstMin(estMin)) : FormatEstMin(estMin)) : "";
 
                 string batSub = soh > 0 ? ("Здоровье (SoH): " + soh + "%") : "Состояние батареи";
