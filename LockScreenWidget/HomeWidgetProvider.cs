@@ -222,16 +222,27 @@ namespace HomeStartPanelWidget
 
             try
             {
-                string path = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                    "AppData", "Local", "Programs", "HomeDashboardPanel", "config.json");
-                if (!File.Exists(path))
+                string[] candidates = new[]
                 {
-                    path = Path.Combine(
+                    Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "config.json")),
+                    Path.Combine(AppContext.BaseDirectory, "config.json"),
+                    Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                        "AppData", "Local", "Programs", "HomeDashboardPanel", "config.json"),
+                    Path.Combine(
                         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "Programs", "HomeDashboardPanel", "config.json");
+                        "Programs", "HomeDashboardPanel", "config.json")
+                };
+                string path = null;
+                foreach (string c in candidates)
+                {
+                    if (!string.IsNullOrEmpty(c) && File.Exists(c))
+                    {
+                        path = c;
+                        break;
+                    }
                 }
-                if (File.Exists(path))
+                if (path != null)
                 {
                     using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
                     {
