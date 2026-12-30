@@ -805,6 +805,37 @@ namespace HomeDashboardPanel
             public int Left, Right, Top, Bottom;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT
+        {
+            public int X, Y;
+        }
+
+        public const uint MONITOR_DEFAULTTONEAREST = 2;
+        [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+        [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        public static bool TryGetDpiScaleForPoint(int x, int y, out double sx, out double sy)
+        {
+            sx = 1.0; sy = 1.0;
+            try
+            {
+                IntPtr hmon = MonitorFromPoint(new POINT { X = x, Y = y }, MONITOR_DEFAULTTONEAREST);
+                if (hmon != IntPtr.Zero)
+                {
+                    uint dx, dy;
+                    if (GetDpiForMonitor(hmon, 0, out dx, out dy) == 0 && dx >= 96 && dy >= 96)
+                    {
+                        sx = dx / 96.0;
+                        sy = dy / 96.0;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
@@ -5893,8 +5924,8 @@ namespace HomeDashboardPanel
                         int.TryParse(parts[2], out r) && int.TryParse(parts[3], out b) &&
                         (r - l) >= 400 && (b - t) >= 400)
                     {
-                        _lastSettledStartRect = new Native.RECT { Left = l, Top = t, Right = r, Bottom = b };
-                        _hasSettledStartRect = true;
+                        var loadedRect = new Native.RECT { Left = l, Top = t, Right = r, Bottom = b };
+                        _settledRectByMonitor[GetMonitorKeyForPoint(l + 20, t + 20)] = loadedRect;
                     }
                 }
             }
@@ -5911,16 +5942,31 @@ namespace HomeDashboardPanel
             catch { }
         }
 
-        private Native.RECT _lastSettledStartRect;
-        private bool _hasSettledStartRect = false;
+        private Dictionary<string, Native.RECT> _settledRectByMonitor = new Dictionary<string, Native.RECT>();
         private DateTime _startOpenedUtc = DateTime.MinValue;
         private bool _postAnimRefined = false;
+        private int _refinePassCount = 0;
 
         private static IntPtr GetStartCoreHwnd()
         {
             IntPtr h = Native.FindWindow("Windows.UI.Core.CoreWindow", "Пуск");
             if (h == IntPtr.Zero) h = Native.FindWindow("Windows.UI.Core.CoreWindow", "Start");
             return h;
+        }
+
+        private static string GetMonitorKeyForPoint(int x, int y)
+        {
+            try
+            {
+                var scr = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(x, y));
+                var b = scr.Bounds;
+                return string.Format("{0}_{1}_{2}_{3}", b.Left, b.Top, b.Width, b.Height);
+            }
+            catch
+            {
+                var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+                return string.Format("{0}_{1}_{2}_{3}", b.Left, b.Top, b.Width, b.Height);
+            }
         }
 
         private static int GetScreenBaseLeft(Native.RECT wr)
@@ -5941,11 +5987,19 @@ namespace HomeDashboardPanel
             return new Native.RECT { Left = r.Left + dx, Top = r.Top, Right = r.Right + dx, Bottom = r.Bottom };
         }
 
-        private int ComputeDesiredStartShiftPx()
+        private void GetTargetDpiScale(int pxX, int pxY, out double sx, out double sy)
+        {
+            if (Native.TryGetDpiScaleForPoint(pxX, pxY, out sx, out sy)) return;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+            sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        }
+
+        private int ComputeDesiredStartShiftPx(Native.RECT wr)
         {
             if (_config == null || !_config.CenterStart) return 0;
-            var dpi = VisualTreeHelper.GetDpi(this);
-            double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+            double sx, sy;
+            GetTargetDpiScale(wr.Left + 240, wr.Top + 200, out sx, out sy);
             return (int)Math.Round((PanelWidthDip + GapPx) * sx * 0.5);
         }
 
@@ -5961,7 +6015,7 @@ namespace HomeDashboardPanel
                 if ((wr.Right - wr.Left) < 600) return 0;
 
                 int baseLeft = GetScreenBaseLeft(wr);
-                int desired = ComputeDesiredStartShiftPx();
+                int desired = ComputeDesiredStartShiftPx(wr);
                 int targetLeft = baseLeft + desired;
 
                 if (Math.Abs(wr.Left - targetLeft) > 1)
@@ -6029,31 +6083,27 @@ namespace HomeDashboardPanel
                     if (_startOpenedUtc == DateTime.MinValue)
                         _startOpenedUtc = DateTime.UtcNow;
 
-                    bool cachedMatchesMonitor = false;
-                    if (_hasSettledStartRect)
+                    string curMonKey = null;
+                    IntPtr sh = GetStartCoreHwnd();
+                    if (sh != IntPtr.Zero)
                     {
-                        cachedMatchesMonitor = true;
-                        IntPtr sh = GetStartCoreHwnd();
-                        if (sh != IntPtr.Zero)
-                        {
-                            Native.RECT swr;
-                            if (Native.GetWindowRect(sh, out swr))
-                            {
-                                int sBase = GetScreenBaseLeft(swr);
-                                int cBase = System.Windows.Forms.Screen.FromPoint(
-                                    new System.Drawing.Point(_lastSettledStartRect.Left + 20, _lastSettledStartRect.Top + 20)).Bounds.Left;
-                                cachedMatchesMonitor = (sBase == cBase);
-                            }
-                        }
+                        Native.RECT swr;
+                        if (Native.GetWindowRect(sh, out swr) && (swr.Right - swr.Left) > 100)
+                            curMonKey = GetMonitorKeyForPoint(swr.Left + 240, swr.Top + 200);
                     }
 
-                    if (_hasSettledStartRect && cachedMatchesMonitor)
+                    Native.RECT cachedBaseRect = new Native.RECT();
+                    bool hasMonCache = !string.IsNullOrEmpty(curMonKey) &&
+                        _settledRectByMonitor.TryGetValue(curMonKey, out cachedBaseRect);
+
+                    if (hasMonCache)
                     {
                         // Instant VSync slide-up synced with Start menu from millisecond 0!
                         _isPinnedStandalone = false;
-                        var effectiveRect = OffsetRectX(_lastSettledStartRect, appliedShift);
+                        var effectiveRect = OffsetRectX(cachedBaseRect, appliedShift);
                         _cachedStartRect = effectiveRect;
                         _postAnimRefined = false;
+                        _refinePassCount = 0;
                         PositionLeftOfStart(effectiveRect, false);
                         ShowPanelSmooth(true);
                         _isAttachedToStart = true;
@@ -6063,41 +6113,58 @@ namespace HomeDashboardPanel
                         Native.RECT startRect;
                         bool isSettled;
                         bool got = TryGetStartCardRect(fg, out startRect, out isSettled);
-                        if ((got && isSettled) || ((DateTime.UtcNow - _startOpenedUtc).TotalMilliseconds >= 260 && got))
+                        double elapsedOpen = (DateTime.UtcNow - _startOpenedUtc).TotalMilliseconds;
+                        if ((got && isSettled) || (elapsedOpen >= 260 && got))
                         {
                             _isPinnedStandalone = false;
-                            if (isSettled)
-                            {
-                                var baseRect = OffsetRectX(startRect, -appliedShift);
-                                _lastSettledStartRect = baseRect;
-                                _hasSettledStartRect = true;
-                                SaveLayout(baseRect);
-                            }
+                            // Do NOT lock or cache until Win11 slide-up animation finishes (>= 320ms)
                             _cachedStartRect = startRect;
-                            _postAnimRefined = isSettled;
+                            _postAnimRefined = false;
+                            _refinePassCount = 0;
                             PositionLeftOfStart(startRect, false);
                             ShowPanelSmooth(true);
                             _isAttachedToStart = true;
                         }
                     }
                 }
-                else if (!_postAnimRefined && (DateTime.UtcNow - _startOpenedUtc).TotalMilliseconds >= 260)
+                else if (!_postAnimRefined)
                 {
-                    Native.RECT refinedRect;
-                    bool isSettled;
-                    if (TryGetStartCardRect(fg, out refinedRect, out isSettled) && isSettled)
+                    double elapsedMs = (DateTime.UtcNow - _startOpenedUtc).TotalMilliseconds;
+                    double targetDelay = (_refinePassCount == 0) ? 320.0 : 540.0;
+                    if (elapsedMs >= targetDelay)
                     {
-                        var baseRect = OffsetRectX(refinedRect, -appliedShift);
-                        _lastSettledStartRect = baseRect;
-                        _hasSettledStartRect = true;
-                        _postAnimRefined = true;
-                        SaveLayout(baseRect);
-                        if (Math.Abs(refinedRect.Left - _cachedStartRect.Left) > 2 ||
-                            Math.Abs(refinedRect.Top - _cachedStartRect.Top) > 2 ||
-                            Math.Abs(refinedRect.Bottom - _cachedStartRect.Bottom) > 2)
+                        Native.RECT refinedRect;
+                        bool isSettled;
+                        if (TryGetStartCardRect(fg, out refinedRect, out isSettled) && isSettled)
                         {
-                            _cachedStartRect = refinedRect;
-                            PositionLeftOfStart(refinedRect, true);
+                            bool moved =
+                                Math.Abs(refinedRect.Left - _cachedStartRect.Left) > 2 ||
+                                Math.Abs(refinedRect.Top - _cachedStartRect.Top) > 2 ||
+                                Math.Abs(refinedRect.Bottom - _cachedStartRect.Bottom) > 2;
+
+                            if (moved)
+                            {
+                                _cachedStartRect = refinedRect;
+                                PositionLeftOfStart(refinedRect, true);
+                            }
+
+                            if (moved && _refinePassCount == 0)
+                            {
+                                // Start menu was still settling at 320ms; confirm once more at 540ms before caching
+                                _refinePassCount = 1;
+                            }
+                            else
+                            {
+                                var baseRect = OffsetRectX(refinedRect, -appliedShift);
+                                string monKey = GetMonitorKeyForPoint(baseRect.Left + 20, baseRect.Top + 20);
+                                _settledRectByMonitor[monKey] = baseRect;
+                                _postAnimRefined = true;
+                                SaveLayout(baseRect);
+                            }
+                        }
+                        else if (elapsedMs >= 700.0)
+                        {
+                            _postAnimRefined = true;
                         }
                     }
                 }
@@ -6107,6 +6174,7 @@ namespace HomeDashboardPanel
             // Start closed
             _startOpenedUtc = DateTime.MinValue;
             _postAnimRefined = false;
+            _refinePassCount = 0;
             if (_isAttachedToStart)
             {
                 _isAttachedToStart = false;
@@ -6168,9 +6236,12 @@ namespace HomeDashboardPanel
                             string aid = child.Current.AutomationId ?? "";
                             if (!br.IsEmpty && !double.IsInfinity(br.Left) && br.Width > 0 && br.Height > 0)
                             {
+                                double midY = (!topLevelRect.IsEmpty && topLevelRect.Height > 200)
+                                    ? (topLevelRect.Top + topLevelRect.Height * 0.55)
+                                    : (winRect.Top + Math.Max(200.0, (winRect.Bottom - winRect.Top) * 0.5));
                                 if (aid == "TopLevelRoot") topLevelRect = br;
                                 else if (aid == "ShowHideCompanion") headerCtrlRect = br;
-                                else if (aid == "UserControl" && br.Top > 800) footerCtrlRect = br;
+                                else if (aid == "UserControl" && br.Top > midY) footerCtrlRect = br;
                             }
                         }
                         catch { }
@@ -6225,12 +6296,15 @@ namespace HomeDashboardPanel
         private double _targetTopDip;
         private double _targetWidthDip = PanelWidthDip;
         private double _targetHeightDip = 866;
+        private double _targetScaleX = 1.0;
+        private double _targetScaleY = 1.0;
 
         private void PositionLeftOfStart(Native.RECT startPx, bool applyNow)
         {
-            var dpi = VisualTreeHelper.GetDpi(this);
-            double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-            double sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+            double sx, sy;
+            GetTargetDpiScale(startPx.Left + 20, startPx.Top + 20, out sx, out sy);
+            _targetScaleX = sx;
+            _targetScaleY = sy;
 
             double startLeft = startPx.Left / sx;
             double startTop = startPx.Top / sy;
@@ -6249,6 +6323,9 @@ namespace HomeDashboardPanel
             _targetHeightDip = targetHeight;
             _targetLeftDip = targetLeft;
             _targetTopDip = targetTop;
+
+            if (_animActive && !_animHiding)
+                _animToY = _targetTopDip;
 
             Width = _targetWidthDip;
             Height = _targetHeightDip;
@@ -6307,9 +6384,8 @@ namespace HomeDashboardPanel
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero)
             {
-                var dpi = VisualTreeHelper.GetDpi(this);
-                double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-                double sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+                double sx = _targetScaleX > 0 ? _targetScaleX : 1.0;
+                double sy = _targetScaleY > 0 ? _targetScaleY : 1.0;
                 Native.SetWindowPos(hwnd, Native.HWND_TOPMOST,
                     (int)Math.Round(_targetLeftDip * sx), (int)Math.Round(curY * sy),
                     (int)Math.Round(_targetWidthDip * sx), (int)Math.Round(_targetHeightDip * sy),
@@ -6343,6 +6419,9 @@ namespace HomeDashboardPanel
                 _targetTopDip = Top;
                 _targetWidthDip = Width;
                 _targetHeightDip = Height;
+                var dpiNow = VisualTreeHelper.GetDpi(this);
+                _targetScaleX = dpiNow.DpiScaleX > 0 ? dpiNow.DpiScaleX : 1.0;
+                _targetScaleY = dpiNow.DpiScaleY > 0 ? dpiNow.DpiScaleY : 1.0;
             }
 
             double offset = slideUp ? 64.0 : 0.0;
@@ -6364,9 +6443,8 @@ namespace HomeDashboardPanel
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != IntPtr.Zero)
             {
-                var dpi = VisualTreeHelper.GetDpi(this);
-                double sx = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-                double sy = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+                double sx = _targetScaleX > 0 ? _targetScaleX : 1.0;
+                double sy = _targetScaleY > 0 ? _targetScaleY : 1.0;
                 Native.SetWindowPos(hwnd, Native.HWND_TOPMOST,
                     (int)Math.Round(_targetLeftDip * sx), (int)Math.Round(_animFromY * sy),
                     (int)Math.Round(_targetWidthDip * sx), (int)Math.Round(_targetHeightDip * sy),
