@@ -1,0 +1,98 @@
+name: Sync Release Notes
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'CHANGELOG.md'
+      - '.github/scripts/extract-changelog.ps1'
+      - '.github/workflows/sync-release-notes.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Specific release tag (e.g. v1.2.9) or "all" for every existing release'
+        required: true
+        default: 'all'
+      fix_latest:
+        description: 'Ensure the highest semver release is marked as Latest'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync GitHub Release notes from CHANGELOG.md
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ inputs.tag || 'all' }}
+          FIX_LATEST: ${{ github.event_name == 'workflow_dispatch' && inputs.fix_latest || github.event_name != 'workflow_dispatch' }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $releasesJson = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
+          $releases = $releasesJson | ConvertFrom-Json
+
+          if (-not $releases -or $releases.Count -eq 0) {
+            Write-Host "No GitHub Releases found."
+            exit 0
+          }
+
+          $updated = 0
+          $skipped = 0
+
+          foreach ($rel in $releases) {
+            $tag = $rel.tag_name
+            if ($env:TARGET_TAG -ne 'all' -and $tag -ne $env:TARGET_TAG) {
+              continue
+            }
+
+            $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) "release-notes-$tag.md"
+            ./.github/scripts/extract-changelog.ps1 `
+              -Tag $tag `
+              -Repo $env:GITHUB_REPOSITORY `
+              -OutFile $tmpFile
+
+            $desired = ([System.IO.File]::ReadAllText($tmpFile) -replace "`r`n", "`n").Trim()
+            $current = (($rel.body ?? "") -replace "`r`n", "`n").Trim()
+
+            if ($desired -eq $current) {
+              Write-Host "Unchanged: $tag"
+              $skipped++
+              continue
+            }
+
+            Write-Host "Updating release notes for $tag..."
+            gh release edit $tag --notes-file $tmpFile
+            $updated++
+          }
+
+          Write-Host "Summary: updated=$updated, unchanged=$skipped"
+
+          if ($env:FIX_LATEST -eq 'true') {
+            $sortedTags = @(git tag --list "v*" --sort=version:refname)
+            $releaseTags = @($releases | Where-Object { -not $_.draft -and -not $_.prerelease } | ForEach-Object { $_.tag_name })
+            $highestTag = ($sortedTags | Where-Object { $releaseTags -contains $_ } | Select-Object -Last 1)
+
+            if ($highestTag) {
+              $latestInfo = gh release list --limit 100 --json tagName,isLatest | ConvertFrom-Json
+              $currentLatest = ($latestInfo | Where-Object { $_.isLatest } | Select-Object -First 1).tagName
+              if ($currentLatest -ne $highestTag) {
+                Write-Host "Updating Latest release marker: $currentLatest -> $highestTag"
+                gh release edit $highestTag --latest
+              } else {
+                Write-Host "Latest release is already $highestTag"
+              }
+            }
+          }

@@ -64,14 +64,15 @@ Lightweight Windows 11 Start Menu companion panel, built-in Acrylic dashboard, a
 
 ## Publishing a New Release
 
-Push a semantic version tag (`vX.Y.Z`):
+1. Add a section for the new version (`## [vX.Y.Z] - YYYY-MM-DD`) to [CHANGELOG.md](CHANGELOG.md).
+2. Push a semantic version tag (`vX.Y.Z`):
 
 ```bash
 git tag v1.3.0
 git push origin v1.3.0
 ```
 
-GitHub Actions automatically stamps the version, compiles `HomeDashboardPanel.exe` and `LockScreenWidget.zip`, computes `SHA256SUMS.txt`, and publishes a GitHub Release that installed apps can pull via **Настройки → Обновление приложения**.
+GitHub Actions automatically stamps the version, compiles `HomeDashboardPanel.exe` and `LockScreenWidget.zip`, computes `SHA256SUMS.txt`, extracts the version notes from [CHANGELOG.md](CHANGELOG.md), and publishes a GitHub Release that installed apps can pull via **Настройки → Обновление приложения**.
 
 ## Expected Router API Contract
 

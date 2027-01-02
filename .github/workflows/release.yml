@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v4
@@ -49,12 +51,20 @@ jobs:
         run: |
           .\LockScreenWidget\build-and-register.ps1 -PackageZip -Version "${{ steps.ver.outputs.version }}"
 
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          ./.github/scripts/extract-changelog.ps1 `
+            -Tag "${{ steps.ver.outputs.tag }}" `
+            -Repo "${{ github.repository }}" `
+            -OutFile "dist/RELEASE_NOTES.md"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: "Home Start Panel ${{ steps.ver.outputs.tag }}"
-          generate_release_notes: true
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/HomeDashboardPanel.exe
             dist/LockScreenWidget.zip
